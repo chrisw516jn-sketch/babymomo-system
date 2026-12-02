@@ -1900,6 +1900,7 @@ def build_case_progress(db: Session, id_card: str, records: list) -> dict:
                     "machine_name": lg.machine_name,
                     "duration_sec": lg.duration_sec,
                     "calories": lg.calories,
+                    "reps": lg.reps
                     "summary": lg.summary,
                 })
             exercise_summary["total_duration_min"] = round(dur / 60.0, 1)
