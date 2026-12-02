@@ -969,21 +969,23 @@ if (m.val == null || m.val === "" || m.val === "-") {
         </tr>`
       ).join("");
 // 統計每台機器：總分鐘 + 總次數（從 summary 解析）
+// 統計每台機器：總分鐘 + 總次數
 const machineStats = {};
 (ex.items || []).forEach((it) => {
   const name = it.machine_name || it.type || "其他";
   if (!machineStats[name]) machineStats[name] = { minutes: 0, reps: 0 };
   machineStats[name].minutes += (it.duration_sec || 0) / 60;
-  // 優先用 reps 欄位，沒有就從 summary 解析「次數XXX」
-  let reps = it.reps || 0;
+  // 嘗試多種方式取得次數
+  let reps = Number(it.reps) || 0;
   if (!reps && it.summary) {
-    const m = it.summary.match(/次數(\d+\.?\d*)/);
-    if (m) reps = parseFloat(m[1]);
+    let m = it.summary.match(/次數\s*(\d+)/);
+    if (!m) m = it.summary.match(/(\d+)\s*次/);
+    if (m) reps = parseInt(m[1], 10);
   }
   machineStats[name].reps += reps;
 });
 const machineSummary = Object.entries(machineStats)
-  .map(([name, s]) => `<span class="badge bg-secondary me-1">${name} 共${Math.round(s.minutes * 10) / 10}分 · ${Math.round(s.reps)}下</span>`)
+  .map(([name, s]) => `<span class="badge bg-secondary me-1">${name} 共${Math.round(s.minutes * 10) / 10}分 · ${s.reps}下</span>`)
   .join("");
       progBox.innerHTML = `
         <div class="card border-primary border-opacity-25 shadow-sm">
