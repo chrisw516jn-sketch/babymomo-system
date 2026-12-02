@@ -2201,6 +2201,5 @@ function formatSummary(summary) {
   if (repsMatch) badges.push(`<span class="badge bg-secondary me-1">次數 ${repsMatch[1]}</span>`);
   if (calMatch) badges.push(`<span class="badge bg-warning text-dark me-1">${calMatch[1]} kcal</span>`);
   if (rateMatch) badges.push(`<span class="badge bg-success me-1">達成 ${rateMatch[1]}%</span>`);
-  
   return badges.join("") || "-";
 }
