@@ -576,7 +576,7 @@ async function loadCases() {
   const box = document.getElementById("casesGrid");
   box.innerHTML = '<div class="col-12 text-muted">載入中...</div>';
   try {
-    const data = await api(url);
+    const data = await apiCached(url, 15000);
     document.getElementById("casesTotal").textContent = `共 ${data.total} 位個案`;
     const chips = document.getElementById("quickCaseChips");
     if (chips) {
@@ -741,7 +741,7 @@ async function loadExercises() {
   if (end) url += `&end_date=${end}`;
   if (typ) url += `&exercise_type=${encodeURIComponent(typ)}`;
   try {
-    const data = await api(url);
+    const data = await apiCached(url, 20000);
     const tbody = document.getElementById("exBody");
     if (!tbody) return;
     tbody.innerHTML = "";
