@@ -14,14 +14,6 @@ async function apiCached(path, ttlMs = 25000) {
   _cache[path] = { d, t: now };
   return d;
 }
-const _cache = {};
-async function apiCached(path, ttlMs = 25000) {
-  const now = Date.now();
-  if (_cache[path] && (now - _cache[path].t) < ttlMs) return _cache[path].d;
-  const d = await api(path);
-  _cache[path] = { d, t: now };
-  return d;
-}
 function debounce(fn, ms = 350) {
   let t;
   return (...args) => {
