@@ -5,6 +5,30 @@ let currentPage = 1;
 let currentCaseId = null;
 let dupPage = 1;
 const PAGE_SIZE = 30;
+// === 效能優化：快取 ===
+const _cache = {};
+async function apiCached(path, ttlMs = 25000) {
+  const now = Date.now();
+  if (_cache[path] && (now - _cache[path].t) < ttlMs) return _cache[path].d;
+  const d = await api(path);
+  _cache[path] = { d, t: now };
+  return d;
+}
+const _cache = {};
+async function apiCached(path, ttlMs = 25000) {
+  const now = Date.now();
+  if (_cache[path] && (now - _cache[path].t) < ttlMs) return _cache[path].d;
+  const d = await api(path);
+  _cache[path] = { d, t: now };
+  return d;
+}
+function debounce(fn, ms = 350) {
+  let t;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
 const VIEWS = ["dashboard", "cases", "records", "exercises", "progress", "duplicates", "alerts", "import", "report", "users", "settings", "audit", "issues", "api", "feedback"];
 let exPage = 1;
 
@@ -402,7 +426,7 @@ async function loadProgressList() {
   }
   box.innerHTML = '<div class="text-muted">載入中...</div>';
   try {
-    const data = await api(url);
+    const data = await apiCached(url, 20000);
     // 資料不足（不可比較）一律不顯示
     const items = (data.items || []).filter((it) => {
       const p = it.progress || {};
@@ -1559,14 +1583,14 @@ async function loadAlerts() {
   let url = "/api/alerts?page_size=30";
   if (onlyUnhandled) url += "&only_unhandled=true";
   if (aq) url += `&q=${encodeURIComponent(aq)}`;
-  if (aStart) url += `&start_date=${encodeURIComponent(aStart)}`;
+  if (aStart) url += `&start_date=${ecodeURIComponent(aStart)}`;
   if (aEnd) url += `&end_date=${encodeURIComponent(aEnd)}`;
   if (aStage) url += `&stage=${encodeURIComponent(aStage)}`;
   const box = document.getElementById("alertsList");
   if (!box) return;
   box.innerHTML = '<div class="text-muted">載入中...</div>';
   try {
-    const data = await api(url);
+   const data = await apiCached(url, 15000);
     loadAlertCount();
     if (!data.items || data.items.length === 0) {
       box.innerHTML = '<div class="alert alert-success">目前沒有異常通報。</div>';
@@ -2015,7 +2039,7 @@ async function loadAudit() {
   let url = "/api/audit-logs?page_size=100";
   if (q) url += `&q=${encodeURIComponent(q)}`;
   try {
-    const data = await api(url);
+    const data = await apiCached(url, 20000);
     document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => `
       <tr>
         <td class="small">${a.created_at ? a.created_at.replace("T", " ").slice(0, 19) : "-"}</td>
