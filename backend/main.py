@@ -216,12 +216,8 @@ def on_startup():
     Base.metadata.create_all(bind=engine)
     db = next(get_db())
     try:
-        keep = {"bonnie", "chrisavicii", "littlethanks", "Netown", "netown", "nurse1", "care1"}
-        for old in db.query(User).all():
-            if old.username not in keep:
-                db.delete(old)
-        db.commit()
-
+        # 不再刪除白名單外帳號，避免 Render Free 重啟後手動建立的帳號被清掉
+        # 預設帳號（含個管師）：不存在就建立；已存在則同步密碼／顯示名稱／角色
         defaults = [
             ("bonnie", "Aa960723", "Bonnie (系統管理員)", "superadmin", "Bonnie960723@gmail.com"),
             ("chrisavicii", "Aa0965652118", "Chris (超級管理員)", "superadmin", "chrisw516jn@gmail.com"),
@@ -229,6 +225,13 @@ def on_startup():
             ("Netown", "Aa0225991228", "Netown (管理員)", "admin", None),
             ("nurse1", "Nurse1234", "護理師小美", "nurse", None),
             ("care1", "Care1234", "照顧服務員小華", "caregiver", None),
+            # 個管師（staff）— Render Free 重啟後會自動補回
+            ("TF005", "0650810", "個管師 TF005", "staff", None),
+            ("TF022", "0541224", "個管師 TF022", "staff", None),
+            ("TF030", "0730304", "個管師 TF030", "staff", None),
+            ("TF041", "0880217", "個管師 TF041", "staff", None),
+            ("TF045", "0651105", "個管師 TF045", "staff", None),
+            ("littlesheep", "0820404", "個管師 littlesheep", "staff", None),
         ]
         for username, pwd, display, role, email in defaults:
             existing = get_user_by_username(db, username)
