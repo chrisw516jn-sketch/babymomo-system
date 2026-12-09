@@ -2024,22 +2024,48 @@ async function resetEquipment() {
   } catch (e) {
     if (msg) msg.innerHTML = `<span class="text-danger">${e.message}</span>`;
   }
-}
-
 async function loadAudit() {
   const q = document.getElementById("auditQ").value.trim();
   let url = "/api/audit-logs?page_size=100";
   if (q) url += `&q=${encodeURIComponent(q)}`;
   try {
     const data = await apiCached(url, 20000);
-    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => `
+    const actionMap = {
+      login: { text: "登入系統", cls: "bg-success" },
+      create_user: { text: "新增帳號", cls: "bg-primary" },
+      update_user: { text: "修改帳號", cls: "bg-info text-dark" },
+      create_measurement: { text: "新增檢測", cls: "bg-primary" },
+      delete_measurement: { text: "刪除檢測", cls: "bg-danger" },
+      delete_case: { text: "刪除個案", cls: "bg-danger" },
+      delete_exercise: { text: "刪除運動紀錄", cls: "bg-danger" },
+      migrate_exercise: { text: "遷移運動資料", cls: "bg-warning text-dark" },
+      dedupe: { text: "清除重複資料", cls: "bg-warning text-dark" },
+      export_pdf: { text: "匯出 PDF", cls: "bg-secondary" },
+      backup_db: { text: "備份資料庫", cls: "bg-secondary" },
+      care_note: { text: "新增照護備註", cls: "bg-info text-dark" },
+      handle_alert: { text: "處理異常通報", cls: "bg-success" },
+      batch_handle_alerts: { text: "批次處理通報", cls: "bg-success" },
+      line_alert: { text: "發送 LINE 通知", cls: "bg-success" },
+      daily_summary: { text: "每日摘要", cls: "bg-secondary" },
+      update_thresholds: { text: "更新門檻設定", cls: "bg-warning text-dark" },
+      case_equipment_save: { text: "儲存個案設備", cls: "bg-primary" },
+      case_equipment_reset: { text: "重置個案設備", cls: "bg-warning text-dark" },
+      update_equipment: { text: "更新設備清單", cls: "bg-primary" },
+      reset_equipment: { text: "重置設備清單", cls: "bg-warning text-dark" },
+      netown_exercise: { text: "運動輔具上傳", cls: "bg-success" },
+      self_heal: { text: "系統自動修復", cls: "bg-info text-dark" },
+      resolve_issue: { text: "解決系統問題", cls: "bg-success" },
+    };
+    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => {
+      const m = actionMap[a.action] || { text: a.action || "-", cls: "bg-light text-dark" };
+      return `
       <tr>
         <td class="small">${a.created_at ? a.created_at.replace("T", " ").slice(0, 19) : "-"}</td>
         <td>${a.operator || "-"}</td>
-        <td>${a.action || "-"}</td>
+        <td><span class="badge ${m.cls}">${m.text}</span></td>
         <td class="small">${a.details || ""}</td>
-      </tr>
-    `).join("") || '<tr><td colspan="4">無資料</td></tr>';
+      </tr>`;
+    }).join("") || '<tr><td colspan="4">無資料</td></tr>';
   } catch (e) {
     document.getElementById("auditBody").innerHTML = `<tr><td colspan="4">${e.message}</td></tr>`;
   }
