@@ -5,22 +5,6 @@ let currentPage = 1;
 let currentCaseId = null;
 let dupPage = 1;
 const PAGE_SIZE = 30;
-// === 效能優化：快取 ===
-const _cache = {};
-async function apiCached(path, ttlMs = 25000) {
-  const now = Date.now();
-  if (_cache[path] && (now - _cache[path].t) < ttlMs) return _cache[path].d;
-  const d = await api(path);
-  _cache[path] = { d, t: now };
-  return d;
-}
-function debounce(fn, ms = 350) {
-  let t;
-  return (...args) => {
-    clearTimeout(t);
-    t = setTimeout(() => fn(...args), ms);
-  };
-}
 const VIEWS = ["dashboard", "cases", "records", "exercises", "progress", "duplicates", "alerts", "import", "report", "users", "settings", "audit", "issues", "api", "feedback"];
 let exPage = 1;
 
@@ -418,7 +402,7 @@ async function loadProgressList() {
   }
   box.innerHTML = '<div class="text-muted">載入中...</div>';
   try {
-    const data = await apiCached(url, 20000);
+    const data = await api(url);
     // 資料不足（不可比較）一律不顯示
     const items = (data.items || []).filter((it) => {
       const p = it.progress || {};
@@ -576,7 +560,7 @@ async function loadCases() {
   const box = document.getElementById("casesGrid");
   box.innerHTML = '<div class="col-12 text-muted">載入中...</div>';
   try {
-    const data = await apiCached(url, 15000);
+    const data = await api(url);
     document.getElementById("casesTotal").textContent = `共 ${data.total} 位個案`;
     const chips = document.getElementById("quickCaseChips");
     if (chips) {
@@ -741,32 +725,35 @@ async function loadExercises() {
   if (end) url += `&end_date=${end}`;
   if (typ) url += `&exercise_type=${encodeURIComponent(typ)}`;
   try {
-    const data = await apiCached(url, 20000);
+    const data = await api(url);
     const tbody = document.getElementById("exBody");
     if (!tbody) return;
     tbody.innerHTML = "";
     (data.items || []).forEach((r) => {
       const tr = document.createElement("tr");
-      tr.style.cursor = "pointer";
-      tr.onclick = () => showExerciseDetail(r);
-tr.innerHTML = `
-  <td class="small">${r.measure_time || r.measure_date || "-"}</td>
-  <td class="text-primary small">${r.id_card || "-"}</td>
-  <td>${r.user_name || "-"}</td>
-  <td><span class="badge bg-info text-dark">${EX_TYPE_LABEL[r.exercise_type] || r.exercise_type || "-"}</span></td>
-  <td>${r.machine_name || r.machine_code || "-"}</td>
-  <td class="small">${formatSummary(r.summary)}</td>
-  <td><button class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation();deleteExercise(${r.id})">刪除</button></td>
-`;
+      tr.innerHTML = `
+        <td class="small">${r.measure_time || r.measure_date || "-"}</td>
+        <td class="text-primary small">${r.id_card || "-"}</td>
+        <td>${r.user_name || "-"}</td>
+        <td><span class="badge bg-info text-dark">${EX_TYPE_LABEL[r.exercise_type] || r.exercise_type || "-"}</span></td>
+        <td>${r.machine_name || r.machine_code || "-"}</td>
+        <td>${r.duration_sec != null ? r.duration_sec : "-"}</td>
+        <td>${r.reps != null ? r.reps : "-"}</td>
+        <td>${r.calories != null ? r.calories : "-"}</td>
+        <td>${r.distance_km != null ? r.distance_km : "-"}</td>
+        <td>${r.achievement_rate != null ? r.achievement_rate : "-"}</td>
+        <td class="small text-muted" style="max-width:220px">${r.summary || "-"}</td>
+        <td><button class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation();deleteExercise(${r.id})">刪除</button></td>
+      `;
       tbody.appendChild(tr);
     });
     const info = document.getElementById("exPagerInfo");
-    if (info) {
-      const totalPages = Math.max(1, Math.ceil((data.total || 0) / PAGE_SIZE));
-      info.innerHTML = `共 ${data.total || 0} 筆 · 第 ${data.page || 1} / ${totalPages} 頁
-        <button class="btn btn-sm btn-outline-secondary ms-2" onclick="exPage=Math.max(1,exPage-1);loadExercises()" ${exPage<=1?"disabled":""}>上一頁</button>
-        <button class="btn btn-sm btn-outline-secondary ms-1" onclick="exPage=Math.min(${totalPages},exPage+1);loadExercises()" ${exPage>=totalPages?"disabled":""}>下一頁</button>`;
-    }
+   if (info) {
+  const totalPages = Math.max(1, Math.ceil((data.total || 0) / PAGE_SIZE));
+  info.innerHTML = `共 ${data.total || 0} 筆 · 第 ${data.page || 1} / ${totalPages} 頁
+    <button class="btn btn-sm btn-outline-secondary ms-2" onclick="exPage=Math.max(1,exPage-1);loadExercises()" ${exPage<=1?"disabled":""}>上一頁</button>
+    <button class="btn btn-sm btn-outline-secondary ms-1" onclick="exPage=Math.min(${totalPages},exPage+1);loadExercises()" ${exPage>=totalPages?"disabled":""}>下一頁</button>`;
+}
   } catch (e) {
     const msg = document.getElementById("exMsg");
     if (msg) msg.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
@@ -774,46 +761,6 @@ tr.innerHTML = `
   }
 }
 
-// 新增：顯示運動紀錄詳情
-function showExerciseDetail(r) {
-  const box = document.getElementById("exMsg") || document.getElementById("exBody");
-  if (!box) return;
-  const typeLabel = EX_TYPE_LABEL[r.exercise_type] || r.exercise_type || "-";
-  box.innerHTML = `
-    <div class="card mb-3 border-primary">
-      <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
-        <span><i class="bi bi-bicycle me-1"></i>運動紀錄詳情</span>
-        <button class="btn btn-sm btn-light" onclick="loadExercises()">返回列表</button>
-      </div>
-      <div class="card-body">
-        <div class="row g-3">
-          <div class="col-md-6">
-            <div class="mb-2"><strong>個案姓名：</strong>${r.user_name || "-"}</div>
-            <div class="mb-2"><strong>身分證：</strong>${r.id_card || "-"}</div>
-            <div class="mb-2"><strong>性別：</strong>${r.gender || "-"}</div>
-            <div class="mb-2"><strong>運動類型：</strong><span class="badge bg-info text-dark">${typeLabel}</span></div>
-            <div class="mb-2"><strong>器材：</strong>${r.machine_name || r.machine_code || "-"}</div>
-            <div class="mb-2"><strong>器材編號：</strong>${r.machine_number || "-"}</div>
-          </div>
-          <div class="col-md-6">
-            <div class="mb-2"><strong>日期：</strong>${r.measure_date || "-"}</div>
-            <div class="mb-2"><strong>時間：</strong>${r.measure_time || "-"}</div>
-            <div class="mb-2"><strong>時長（秒）：</strong>${r.duration_sec ?? "-"}</div>
-            <div class="mb-2"><strong>次數：</strong>${r.reps ?? "-"}</div>
-            <div class="mb-2"><strong>熱量（kcal）：</strong>${r.calories ?? "-"}</div>
-            <div class="mb-2"><strong>距離（km）：</strong>${r.distance_km ?? "-"}</div>
-            <div class="mb-2"><strong>達成率：</strong>${r.achievement_rate != null ? r.achievement_rate + "%" : "-"}</div>
-          </div>
-        </div>
-        <hr>
-        <div class="mb-2"><strong>摘要：</strong></div>
-        <div class="p-2 bg-light rounded">${r.summary || "無"}</div>
-        ${r.extra ? `<div class="mt-2"><strong>額外資訊：</strong><pre class="small bg-light p-2 rounded">${r.extra}</pre></div>` : ""}
-        <div class="mt-3 text-muted small">來源：${r.source || "-"}　建立時間：${r.created_at || "-"}</div>
-      </div>
-    </div>
-  `;
-}
 function deleteCurrentCase() {
   if (!currentCaseId) return alert("尚未選擇個案");
   const nameEl = document.getElementById("caseName");
@@ -828,33 +775,19 @@ async function deleteCase(idCard, userName) {
   const name = userName || idCard;
   const msg = `確定要刪除個案「${name}」（${idCard}）的全部資料嗎？\n\n此動作會永久刪除：\n• 所有檢測紀錄\n• 相關異常通報\n• 運動輔具紀錄\n• 客製建議\n\n刪除後無法復原！`;
   if (!confirm(msg)) return;
-
-  // 先找到要刪除的卡片
-  const card = document.querySelector(`[data-idcard="${idCard}"]`) || 
-               document.querySelector(`button[onclick*="${idCard}"]`)?.closest(".card");
-
   try {
     const res = await api(`/api/cases/${encodeURIComponent(idCard)}`, { method: "DELETE" });
-    
-    // 直接從畫面移除卡片，不重新載入
-    if (card) {
-      card.style.transition = "opacity 0.3s";
-      card.style.opacity = "0";
-      setTimeout(() => card.remove(), 300);
-    }
-    
-    // 更新筆數顯示
-    const countEl = document.querySelector("#view-cases .small, #caseTotal");
-    if (countEl && countEl.textContent.includes("位個案")) {
-      const match = countEl.textContent.match(/(\d+)/);
-      if (match) countEl.textContent = `共 ${parseInt(match[1]) - 1} 位個案`;
-    }
-    
+    alert(`已成功刪除個案 ${name}\n\n刪除檢測紀錄：${res.deleted_measurements || 0} 筆`);
+    // 重新整理相關畫面
+    if (typeof loadCases === "function") loadCases();
     closeCase();
+    if (typeof loadRecords === "function") loadRecords();
+    if (typeof loadDashboard === "function") loadDashboard();
   } catch (e) {
     alert("刪除失敗：" + (e.message || String(e)));
   }
 }
+
 async function deleteExercise(id) {
   if (!confirm("確定刪除此筆運動紀錄？")) return;
   try {
@@ -921,18 +854,12 @@ if (btnPrint) btnPrint.onclick = () => { openCaseReport(true); };
  const box = document.getElementById("caseMetrics");
 if (box) {
   box.innerHTML = metrics.map((m) => {
-  let note = m.note || "";
-let noteHtml = "";
-
-if (m.val == null || m.val === "" || m.val === "-") {
-  noteHtml = `<input class="form-control form-control-sm mt-1" placeholder="輸入空白原因..." value="${loadMetricNote(currentCaseId, m.label)}" onchange="saveMetricNote('${currentCaseId}', '${m.label}', this.value)" style="font-size:12px">`;
-} else if (m.std != null && m.val != null && !note) {
-  const pass = m.higherBetter ? Number(m.val) >= m.std : Number(m.val) < m.std;
-  note = pass ? "達標" : "未達標";
-  noteHtml = `<div class="small ${note.includes("未") ? "text-danger" : "text-success"}">${note}</div>`;
-} else if (note) {
-  noteHtml = `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>`;
-}
+    let note = m.note || "";
+    if (m.std != null && m.val != null && !note) {
+      const pass = m.higherBetter ? Number(m.val) >= m.std : Number(m.val) < m.std;
+      note = pass ? "達標" : "未達標";
+    }
+    const noteHtml = note ? `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>` : "";
     return `<div class="col-6 col-md-3"><div class="photo-metric">
       <div class="d-flex justify-content-between small text-muted"><span>${m.icon} ${m.label}</span><span>${m.hint || ""}</span></div>
       <div class="val">${m.val != null ? m.val : "-"} <small class="fs-6 text-muted fw-normal">${m.unit || ""}</small></div>
@@ -984,25 +911,6 @@ if (m.val == null || m.val === "" || m.val === "-") {
           <td class="small">${it.calories != null ? it.calories : "-"}</td>
         </tr>`
       ).join("");
-// 統計每台機器：總分鐘 + 總次數（從 summary 解析）
-// 統計每台機器：總分鐘 + 總次數
-const machineStats = {};
-(ex.items || []).forEach((it) => {
-  const name = it.machine_name || it.type || "其他";
-  if (!machineStats[name]) machineStats[name] = { minutes: 0, reps: 0 };
-  machineStats[name].minutes += (it.duration_sec || 0) / 60;
-  // 嘗試多種方式取得次數
-  let reps = Number(it.reps) || 0;
-  if (!reps && it.summary) {
-    let m = it.summary.match(/次數\s*(\d+)/);
-    if (!m) m = it.summary.match(/(\d+)\s*次/);
-    if (m) reps = parseInt(m[1], 10);
-  }
-  machineStats[name].reps += reps;
-});
-const machineSummary = Object.entries(machineStats)
-  .map(([name, s]) => `<span class="badge bg-secondary me-1">${name} 共${Math.round(s.minutes * 10) / 10}分 · ${s.reps}下</span>`)
-  .join("");
       progBox.innerHTML = `
         <div class="card border-primary border-opacity-25 shadow-sm">
           <div class="card-header bg-primary bg-opacity-10 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -1031,8 +939,7 @@ const machineSummary = Object.entries(machineStats)
             <div class="rounded p-3 mb-2" style="background:#f0f9ff">
               <div class="fw-semibold small mb-1"><i class="bi bi-bicycle me-1"></i>期間運動（前測日至後測日）</div>
               <div class="small">共 <b>${ex.sessions || 0}</b> 次 · 約 <b>${ex.total_duration_min || 0}</b> 分鐘 · 熱量 <b>${ex.total_calories || 0}</b> kcal</div>
-              <div class="small text-muted">類型：${typeLines}</div
-<div class="mt-1">${machineSummary}</div>
+              <div class="small text-muted">類型：${typeLines}</div>
             </div>
             ${exRows ? `<div class="table-responsive"><table class="table table-sm mb-0">
               <thead class="table-light"><tr><th>日期</th><th>器材／類型</th><th>時數</th><th>kcal</th></tr></thead>
@@ -1575,14 +1482,14 @@ async function loadAlerts() {
   let url = "/api/alerts?page_size=30";
   if (onlyUnhandled) url += "&only_unhandled=true";
   if (aq) url += `&q=${encodeURIComponent(aq)}`;
-  if (aStart) url += `&start_date=${ecodeURIComponent(aStart)}`;
+  if (aStart) url += `&start_date=${encodeURIComponent(aStart)}`;
   if (aEnd) url += `&end_date=${encodeURIComponent(aEnd)}`;
   if (aStage) url += `&stage=${encodeURIComponent(aStage)}`;
   const box = document.getElementById("alertsList");
   if (!box) return;
   box.innerHTML = '<div class="text-muted">載入中...</div>';
   try {
-   const data = await apiCached(url, 15000);
+    const data = await api(url);
     loadAlertCount();
     if (!data.items || data.items.length === 0) {
       box.innerHTML = '<div class="alert alert-success">目前沒有異常通報。</div>';
@@ -1694,36 +1601,11 @@ function vitalCard(label, value, unit, fail, hint) {
 async function handleAlert(id) {
   const note = prompt("處理說明（可留空）：", "已關懷個案並紀錄");
   if (note === null) return;
-
-  const btn = document.querySelector(`button[onclick="handleAlert(${id})"]`);
-  const card = btn?.closest(".card");
-  if (card) {
-    card.style.opacity = "0.6";
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = "處理中...";
-    }
-  }
-
   try {
     await api(`/api/alerts/${id}/handle?note=${encodeURIComponent(note)}`, { method: "POST" });
-
-    // 成功後只更新目前這張卡片，不跳回列表
-    if (btn) {
-      btn.outerHTML = `<span class="badge bg-success ms-1">已處理 by ${window.currentUser?.username || "me"}</span>`;
-    }
-    if (card) {
-      card.style.opacity = "1";
-      card.classList.add("border-success");
-    }
-
+    loadAlerts();
   } catch (e) {
     alert(e.message);
-    if (card) card.style.opacity = "1";
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = "標記已關懷";
-    }
   }
 }
 
@@ -1734,28 +1616,18 @@ async function batchHandleSelected() {
     return;
   }
   const note = prompt("批次處理說明：", "批次標記已關懷") || "批次標記已關懷";
-
-  // 樂觀更新
-  document.querySelectorAll(".alert-check:checked").forEach((cb) => {
-    const card = cb.closest(".card");
-    if (card) card.style.opacity = "0.5";
-  });
-
   try {
     const r = await api("/api/alerts/batch-handle", {
       method: "POST",
       body: JSON.stringify({ ids, note }),
     });
     alert(`已處理 ${r.handled} 筆`);
-    await loadAlerts();
+    loadAlerts();
   } catch (e) {
     alert(e.message);
-    document.querySelectorAll(".alert-check:checked").forEach((cb) => {
-      const card = cb.closest(".card");
-      if (card) card.style.opacity = "1";
-    });
   }
 }
+
 async function pushAlertLine(id) {
   try {
     const r = await api(`/api/alerts/${id}/line`, { method: "POST" });
@@ -2024,48 +1896,22 @@ async function resetEquipment() {
   } catch (e) {
     if (msg) msg.innerHTML = `<span class="text-danger">${e.message}</span>`;
   }
+}
+
 async function loadAudit() {
   const q = document.getElementById("auditQ").value.trim();
   let url = "/api/audit-logs?page_size=100";
   if (q) url += `&q=${encodeURIComponent(q)}`;
   try {
-    const data = await apiCached(url, 20000);
-    const actionMap = {
-      login: { text: "登入系統", cls: "bg-success" },
-      create_user: { text: "新增帳號", cls: "bg-primary" },
-      update_user: { text: "修改帳號", cls: "bg-info text-dark" },
-      create_measurement: { text: "新增檢測", cls: "bg-primary" },
-      delete_measurement: { text: "刪除檢測", cls: "bg-danger" },
-      delete_case: { text: "刪除個案", cls: "bg-danger" },
-      delete_exercise: { text: "刪除運動紀錄", cls: "bg-danger" },
-      migrate_exercise: { text: "遷移運動資料", cls: "bg-warning text-dark" },
-      dedupe: { text: "清除重複資料", cls: "bg-warning text-dark" },
-      export_pdf: { text: "匯出 PDF", cls: "bg-secondary" },
-      backup_db: { text: "備份資料庫", cls: "bg-secondary" },
-      care_note: { text: "新增照護備註", cls: "bg-info text-dark" },
-      handle_alert: { text: "處理異常通報", cls: "bg-success" },
-      batch_handle_alerts: { text: "批次處理通報", cls: "bg-success" },
-      line_alert: { text: "發送 LINE 通知", cls: "bg-success" },
-      daily_summary: { text: "每日摘要", cls: "bg-secondary" },
-      update_thresholds: { text: "更新門檻設定", cls: "bg-warning text-dark" },
-      case_equipment_save: { text: "儲存個案設備", cls: "bg-primary" },
-      case_equipment_reset: { text: "重置個案設備", cls: "bg-warning text-dark" },
-      update_equipment: { text: "更新設備清單", cls: "bg-primary" },
-      reset_equipment: { text: "重置設備清單", cls: "bg-warning text-dark" },
-      netown_exercise: { text: "運動輔具上傳", cls: "bg-success" },
-      self_heal: { text: "系統自動修復", cls: "bg-info text-dark" },
-      resolve_issue: { text: "解決系統問題", cls: "bg-success" },
-    };
-    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => {
-      const m = actionMap[a.action] || { text: a.action || "-", cls: "bg-light text-dark" };
-      return `
+    const data = await api(url);
+    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => `
       <tr>
         <td class="small">${a.created_at ? a.created_at.replace("T", " ").slice(0, 19) : "-"}</td>
         <td>${a.operator || "-"}</td>
-        <td><span class="badge ${m.cls}">${m.text}</span></td>
+        <td>${a.action || "-"}</td>
         <td class="small">${a.details || ""}</td>
-      </tr>`;
-    }).join("") || '<tr><td colspan="4">無資料</td></tr>';
+      </tr>
+    `).join("") || '<tr><td colspan="4">無資料</td></tr>';
   } catch (e) {
     document.getElementById("auditBody").innerHTML = `<tr><td colspan="4">${e.message}</td></tr>`;
   }
@@ -2223,32 +2069,4 @@ async function submitFeedback() {
   } finally {
     if (btn) btn.disabled = false;
   }
-}
-function saveMetricNote(idCard, label, note) {
-  if (!note.trim()) return;
-  const key = `metric_note_${idCard}_${label}`;
-  localStorage.setItem(key, note.trim());
-  const el = event?.target;
-  if (el) {
-    el.style.borderColor = "#198754";
-    setTimeout(() => el.style.borderColor = "", 1000);
-  }
-}
-function loadMetricNote(idCard, label) {
-  const key = `metric_note_${idCard}_${label}`;
-  return localStorage.getItem(key) || "";
-}
-function formatSummary(summary) {
-  if (!summary) return "-";
-  // 只保留徽章，移除純文字
-  const badges = [];
-  const timeMatch = summary.match(/時間(\d+\.?\d*)秒/);
-  const repsMatch = summary.match(/次數(\d+\.?\d*)/);
-  const calMatch = summary.match(/消耗(\d+\.?\d*)kcal/);
-  const rateMatch = summary.match(/達成率(\d+\.?\d*)%/);
-  if (timeMatch) badges.push(`<span class="badge bg-secondary me-1">時間 ${timeMatch[1]}秒</span>`);
-  if (repsMatch) badges.push(`<span class="badge bg-secondary me-1">次數 ${repsMatch[1]}</span>`);
-  if (calMatch) badges.push(`<span class="badge bg-warning text-dark me-1">${calMatch[1]} kcal</span>`);
-  if (rateMatch) badges.push(`<span class="badge bg-success me-1">達成 ${rateMatch[1]}%</span>`);
-  return badges.join("") || "-";
 }
