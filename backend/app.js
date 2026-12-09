@@ -2234,7 +2234,6 @@ function saveMetricNote(idCard, label, note) {
     setTimeout(() => el.style.borderColor = "", 1000);
   }
 }
-
 function loadMetricNote(idCard, label) {
   const key = `metric_note_${idCard}_${label}`;
   return localStorage.getItem(key) || "";
