@@ -145,9 +145,8 @@ function doLogout() {
 function enterApp() {
   document.getElementById("authOverlay").style.display = "none";
   document.getElementById("app").style.display = "block";
-  const displayName = (currentUser.username === "littlesheepe" || currentUser.username === "littlesheep") ? "物理治療師" : (currentUser.display_name || currentUser.username);
   document.getElementById("navUser").textContent =
-    `${displayName}（${currentUser.role}）`;
+    `${currentUser.display_name}（${currentUser.role}）`;
   document.querySelectorAll(".admin-only").forEach((el) => {
     el.style.display = isAdmin() ? "" : "none";
   });
@@ -1133,10 +1132,19 @@ let _caseEqItems = [];
 let _caseEqIsCustom = false;
 
 function _caseEqCardHtml(it, idx) {
+  let by = it.added_by || it.updated_by || "";
+  if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
+  const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
+  const byBox = by
+    ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
+    : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
-        <strong class="small text-primary">#${idx + 1}</strong>
+        <div>
+          <strong class="small text-primary">#${idx + 1}</strong>
+          ${byBox}
+        </div>
         <button type="button" class="btn btn-sm btn-outline-danger py-0 admin-only" onclick="removeCaseEqRow(${idx})">刪除</button>
       </div>
       <div class="row g-2">
@@ -1165,33 +1173,28 @@ function renderCaseEqEditor() {
   if (!box) return;
   box.innerHTML = _caseEqItems.map((it, i) => _caseEqCardHtml(it, i)).join("")
     || '<div class="text-muted small">尚無項目，請按「新增一筆」後儲存為此個案專用。</div>';
-  // 確保有新增按鈕
-  let btnRow = document.getElementById("caseEqBtnRow");
-  if (!btnRow) {
-    btnRow = document.createElement("div");
-    btnRow.id = "caseEqBtnRow";
-    btnRow.className = "mt-2";
-    btnRow.innerHTML = `
-      <button type="button" class="btn btn-sm btn-outline-primary" onclick="addCaseEqRow()">＋ 新增一筆</button>
-      <button type="button" class="btn btn-sm btn-primary ms-1" onclick="saveCaseEquipment()">儲存為此個案專用</button>
-      <span id="caseEqMsg" class="ms-2 small"></span>
-    `;
-    box.parentNode.insertBefore(btnRow, box.nextSibling);
-  }
 }
 
 function _collectCaseEqFromDom() {
   const cards = document.querySelectorAll("#caseEqEditor [data-case-eq-idx]");
   const items = [];
-  cards.forEach((card) => {
+  const now = new Date().toISOString().slice(0, 19);
+  const me = (currentUser && currentUser.username) || "unknown";
+  cards.forEach((card, idx) => {
     const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
     if (!name) return;
+    const orig = _caseEqItems[idx] || {};
+    const isNew = !orig.added_by;
     items.push({
-      id: `ceq_${items.length + 1}`,
+      id: orig.id || `ceq_${items.length + 1}`,
       name,
       why: card.querySelector(".case-eq-why")?.value || "",
       how: card.querySelector(".case-eq-how")?.value || "",
       caution: card.querySelector(".case-eq-caution")?.value || "",
+      added_by: orig.added_by || me,
+      added_at: orig.added_at || now,
+      updated_by: me,
+      updated_at: now,
     });
   });
   return items;
@@ -1199,10 +1202,19 @@ function _collectCaseEqFromDom() {
 
 function addCaseEqRow() {
   _caseEqItems = _collectCaseEqFromDom();
-  _caseEqItems.push({ name: "新器材", why: "", how: "", caution: "" });
+  const me = (currentUser && currentUser.username) || "unknown";
+  const now = new Date().toISOString().slice(0, 19);
+  _caseEqItems.push({
+    name: "新器材",
+    why: "",
+    how: "",
+    caution: "",
+    added_by: me,
+    added_at: now,
+    updated_by: me,
+    updated_at: now,
+  });
   renderCaseEqEditor();
-  const msg = document.getElementById("caseEqMsg");
-  if (msg) msg.innerHTML = '<span class="text-warning">已新增一筆，請記得按「儲存」才會寫入</span>';
 }
 
 function removeCaseEqRow(idx) {
@@ -1657,7 +1669,7 @@ async function loadUsers() {
     document.getElementById("usersBody").innerHTML = users.map((u) => `
       <tr>
         <td>${u.username}</td>
-        <td>${(u.username === "littlesheep" || u.username === "littlesheepe") ? "物理治療師" : u.display_name}</td>
+        <td>${u.display_name}</td>
         <td>${u.role}</td>
         <td>${u.is_active ? '<span class="badge bg-success">啟用</span>' : '<span class="badge bg-secondary">停用</span>'}</td>
         <td>
