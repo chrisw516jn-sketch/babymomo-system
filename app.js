@@ -1201,6 +1201,8 @@ function addCaseEqRow() {
   _caseEqItems = _collectCaseEqFromDom();
   _caseEqItems.push({ name: "新器材", why: "", how: "", caution: "" });
   renderCaseEqEditor();
+  const msg = document.getElementById("caseEqMsg");
+  if (msg) msg.innerHTML = '<span class="text-warning">已新增一筆，請記得按「儲存」才會寫入</span>';
 }
 
 function removeCaseEqRow(idx) {
