@@ -390,26 +390,16 @@ async function loadProgressList() {
   if (!box) return;
   if (detail) { detail.style.display = "none"; detail.innerHTML = ""; }
   const q = document.getElementById("progressQ")?.value?.trim() || "";
-  // 後測區預設只顯示可比較（資料足夠）的個案
-  const onlyCompEl = document.getElementById("progressOnlyComp");
-  const only = onlyCompEl ? !!onlyCompEl.checked : true;
-  let url = "/api/progress?page_size=100&only_comparable=true";
+  const only = document.getElementById("progressOnlyComp")?.checked;
+  let url = "/api/progress?page_size=100";
   if (q) url += `&q=${encodeURIComponent(q)}`;
-  // 若使用者明確取消「僅可比較」，才顯示全部（仍會在前端過濾掉完全無法比較者）
-  if (onlyCompEl && !onlyCompEl.checked) {
-    url = "/api/progress?page_size=100&only_comparable=false";
-    if (q) url += `&q=${encodeURIComponent(q)}`;
-  }
+  if (only) url += "&only_comparable=true";
+  else url += "&only_comparable=false";
   box.innerHTML = '<div class="text-muted">載入中...</div>';
   try {
     const data = await api(url);
-    // 資料不足（不可比較）一律不顯示
-    const items = (data.items || []).filter((it) => {
-      const p = it.progress || {};
-      return p.available === true;
-    });
-    if (!items.length) {
-      box.innerHTML = '<div class="alert alert-info">目前沒有可比較的前後測個案。請先完成至少 2 次檢測（前測＋後測）。</div>';
+    if (!data.items || !data.items.length) {
+      box.innerHTML = '<div class="alert alert-info">目前沒有可顯示的個案。請先完成至少 2 次檢測（前測＋後測）。</div>';
       return;
     }
     box.innerHTML = `
@@ -423,7 +413,7 @@ async function loadProgressList() {
             </tr>
           </thead>
           <tbody>
-            ${items.map((it) => {
+            ${data.items.map((it) => {
               const p = it.progress || {};
               const pre = p.pre || {};
               const post = p.post || {};
@@ -433,6 +423,7 @@ async function loadProgressList() {
               if (st.status === "進步") stBadge = '<span class="badge bg-success">進步</span>';
               else if (st.status === "退步") stBadge = '<span class="badge bg-danger">退步</span>';
               else if (st.status === "持平") stBadge = '<span class="badge bg-warning text-dark">持平</span>';
+              else if (!p.available) stBadge = '<span class="text-muted small">資料不足</span>';
               const imp = (p.metrics || []).filter(m => m.improved === true).length;
               const dec = (p.metrics || []).filter(m => m.improved === false).length;
               const masked = (it.id_card || "").length >= 6 ? it.id_card.slice(0,6)+"****" : (it.id_card || "");
@@ -454,7 +445,7 @@ async function loadProgressList() {
           </tbody>
         </table>
       </div>
-      <div class="small text-muted">共 ${items.length} 人（僅顯示資料足夠、可前後測比較者）</div>`;
+      <div class="small text-muted">共 ${data.total || 0} 人</div>`;
   } catch (e) {
     box.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
   }
@@ -748,12 +739,7 @@ async function loadExercises() {
       tbody.appendChild(tr);
     });
     const info = document.getElementById("exPagerInfo");
-   if (info) {
-  const totalPages = Math.max(1, Math.ceil((data.total || 0) / PAGE_SIZE));
-  info.innerHTML = `共 ${data.total || 0} 筆 · 第 ${data.page || 1} / ${totalPages} 頁
-    <button class="btn btn-sm btn-outline-secondary ms-2" onclick="exPage=Math.max(1,exPage-1);loadExercises()" ${exPage<=1?"disabled":""}>上一頁</button>
-    <button class="btn btn-sm btn-outline-secondary ms-1" onclick="exPage=Math.min(${totalPages},exPage+1);loadExercises()" ${exPage>=totalPages?"disabled":""}>下一頁</button>`;
-}
+    if (info) info.textContent = `共 ${data.total || 0} 筆 · 第 ${data.page || 1} 頁`;
   } catch (e) {
     const msg = document.getElementById("exMsg");
     if (msg) msg.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
@@ -837,8 +823,9 @@ async function openCase(idCard) {
     if (cnt) cnt.textContent = `累計量測紀錄：${data.total_records || 0} 次`;
     const tag = document.getElementById("caseChartTag");
     if (tag) tag.textContent = `個案：${p.user_name}（${masked}）`;
-const btnPrint = document.getElementById("btnPrintReport");
-if (btnPrint) btnPrint.onclick = () => { openCaseReport(true); };
+    const btnPrint = document.getElementById("btnPrintReport");
+    if (btnPrint) btnPrint.onclick = () => { openCaseReport(true); };
+
     const isMale = p.gender === "M";
     const sex = isMale ? "男" : "女";
     const metrics = [
@@ -851,22 +838,22 @@ if (btnPrint) btnPrint.onclick = () => { openCaseReport(true); };
       { icon:"●", label: "體脂率", val: latest.body_fat, unit: "%", hint: isMale ? "男 10~20%" : "女 23~36.9%" },
       { icon:"▢", label: "體位 BMI", val: latest.bmi, unit: "", hint: "衛福部: 18.5 ~ 24.0", note: latest.bmi && latest.bmi >= 18.5 && latest.bmi < 24 ? "標準體位" : "" },
     ];
- const box = document.getElementById("caseMetrics");
-if (box) {
-  box.innerHTML = metrics.map((m) => {
-    let note = m.note || "";
-    if (m.std != null && m.val != null && !note) {
-      const pass = m.higherBetter ? Number(m.val) >= m.std : Number(m.val) < m.std;
-      note = pass ? "達標" : "未達標";
-    }
-    const noteHtml = note ? `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>` : "";
-    return `<div class="col-6 col-md-3"><div class="photo-metric">
-      <div class="d-flex justify-content-between small text-muted"><span>${m.icon} ${m.label}</span><span>${m.hint || ""}</span></div>
-      <div class="val">${m.val != null ? m.val : "-"} <small class="fs-6 text-muted fw-normal">${m.unit || ""}</small></div>
-      ${noteHtml}
-    </div></div>`;
-  }).join("");
-}
+    const box = document.getElementById("caseMetrics");
+    if (!box) return;
+    box.innerHTML = metrics.map((m) => {
+      let note = m.note || "";
+      if (m.std != null && m.val != null && !note) {
+        const pass = m.higherBetter ? Number(m.val) >= m.std : Number(m.val) < m.std;
+        note = pass ? "達標" : "未達標";
+      }
+      const noteHtml = note ? `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>` : "";
+      return `<div class="col-6 col-md-3"><div class="photo-metric">
+        <div class="d-flex justify-content-between small text-muted"><span>${m.icon} ${m.label}</span><span>${m.hint || ""}</span></div>
+        <div class="val">${m.val != null ? m.val : "-"} <small class="fs-6 text-muted fw-normal">${m.unit || ""}</small></div>
+        ${noteHtml}
+      </div></div>`;
+    }).join("");
+
     
     
     // 前後測比較（後測區）
@@ -956,7 +943,7 @@ if (box) {
       progBox.style.display = "block";
     }
 
-    const hist = [...(data.history || [])].reverse();
+    const hist = [...data.history].reverse();
     const dates = hist.map((h) => (h.measure_date || "").slice(5) || h.measure_time || "-");
     const gripStd = isMale ? 28 : 18;
     const smiStd = isMale ? 7.0 : 5.7;
@@ -1020,8 +1007,7 @@ if (box) {
     renderMetricChart("caseChartWalk", "走路時間", hist.map((h) => h.walking_time), "秒", "#8ea4f5", 20, false);
     renderMetricChart("caseChartSmi", "骨骼肌量 SMI", hist.map((h) => h.smi), "kg/m²", "#e06b8a", smiStd, true);
 
-  const caseEl = document.getElementById("caseTrendChart");
-  if (caseEl && typeof echarts !== "undefined") {
+    const caseEl = document.getElementById("caseTrendChart");
     const chart = echarts.getInstanceByDom(caseEl) || echarts.init(caseEl);
     const g = latest.grip_strength != null ? Number(latest.grip_strength) : null;
     const c = latest.chair_stand_time != null ? Number(latest.chair_stand_time) : null;
@@ -1052,7 +1038,7 @@ if (box) {
         trigger: "axis",
         formatter: (p) => {
           const i = items[p[0].dataIndex];
-          return i.name + "<br/>實測：" + i.raw + "<br/>達標率：" + i.pct + "%";
+          return `${i.name}<br/>實測：${i.raw}<br/>達標率：${i.pct}%`;
         },
       },
       grid: { left: 80, right: 56, top: 40, bottom: 24 },
@@ -1093,7 +1079,6 @@ if (box) {
       }],
     }, true);
     window.addEventListener("resize", () => chart.resize());
-  }
 
     // 運動／復健建議
     const adv = data.exercise_advice;
@@ -1101,14 +1086,10 @@ if (box) {
     const advBox = document.getElementById("exerciseAdviceBox");
     if (adv && advBox) {
       advBox.style.display = "block";
-      const et = document.getElementById("exerciseTitle");
-      const es = document.getElementById("exerciseSummary");
-      const ei = document.getElementById("exerciseItems");
-      const er = document.getElementById("exerciseRetest");
-      if (et) et.textContent = adv.title || "運動建議";
-      if (es) es.textContent = adv.summary || "";
-      if (ei) ei.innerHTML = (adv.items || []).map((t) => `<li>${t}</li>`).join("");
-      if (er) er.textContent = currentSuggestedRetest || "-";
+      document.getElementById("exerciseTitle").textContent = adv.title || "運動建議";
+      document.getElementById("exerciseSummary").textContent = adv.summary || "";
+      document.getElementById("exerciseItems").innerHTML = (adv.items || []).map((t) => `<li>${t}</li>`).join("");
+      document.getElementById("exerciseRetest").textContent = currentSuggestedRetest || "-";
       // 若關懷下次日期空白，自動帶入建議日
       const nextInp = document.getElementById("careNextDate");
       if (nextInp && !nextInp.value && currentSuggestedRetest) {
@@ -1119,18 +1100,15 @@ if (box) {
     }
 
     const notes = data.care_notes || [];
-    const notesList = document.getElementById("careNotesList");
-    if (notesList) {
-      notesList.innerHTML = notes.length
-        ? notes.map((n) => `
-          <div class="border-bottom py-1">
-            <span class="text-muted">${n.created_at ? n.created_at.replace("T", " ").slice(0, 16) : ""} · ${n.created_by || ""}</span>
-            ${n.next_follow_date ? `<span class="badge bg-info text-dark ms-1">下次 ${n.next_follow_date}</span>` : ""}
-            <div>${n.content}</div>
-          </div>
-        `).join("")
-        : '<div class="text-muted">尚無關懷紀錄</div>';
-    }
+    document.getElementById("careNotesList").innerHTML = notes.length
+      ? notes.map((n) => `
+        <div class="border-bottom py-1">
+          <span class="text-muted">${n.created_at ? n.created_at.replace("T", " ").slice(0, 16) : ""} · ${n.created_by || ""}</span>
+          ${n.next_follow_date ? `<span class="badge bg-info text-dark ms-1">下次 ${n.next_follow_date}</span>` : ""}
+          <div>${n.content}</div>
+        </div>
+      `).join("")
+      : '<div class="text-muted">尚無關懷紀錄</div>';
 
     // 個案客製運動輔具建議
     const eqPlan = data.equipment_plan || {};
@@ -1146,12 +1124,7 @@ if (box) {
     const eqMsg = document.getElementById("caseEqMsg");
     if (eqMsg) eqMsg.textContent = "";
   } catch (e) {
-    console.error("openCase error:", e);
-    // 避免圖表等非關鍵錯誤一直彈窗；真的需要才提示
-    const msg = (e && e.message) ? String(e.message) : String(e);
-    if (msg && !/chart is not defined/i.test(msg)) {
-      alert(msg);
-    }
+    alert(e.message);
   }
 }
 
@@ -1159,10 +1132,18 @@ let _caseEqItems = [];
 let _caseEqIsCustom = false;
 
 function _caseEqCardHtml(it, idx) {
+  const by = it.added_by || it.updated_by || "";
+  const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
+  const byBox = by
+    ? `<span class="badge bg-light text-dark border ms-2" title="操作人">${by}${at ? " · " + at : ""}</span>`
+    : "";
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
-        <strong class="small text-primary">#${idx + 1}</strong>
+        <div>
+          <strong class="small text-primary">#${idx + 1}</strong>
+          ${byBox}
+        </div>
         <button type="button" class="btn btn-sm btn-outline-danger py-0 admin-only" onclick="removeCaseEqRow(${idx})">刪除</button>
       </div>
       <div class="row g-2">
@@ -1196,15 +1177,23 @@ function renderCaseEqEditor() {
 function _collectCaseEqFromDom() {
   const cards = document.querySelectorAll("#caseEqEditor [data-case-eq-idx]");
   const items = [];
-  cards.forEach((card) => {
+  const now = new Date().toISOString().slice(0, 19);
+  const me = (currentUser && currentUser.username) || "unknown";
+  cards.forEach((card, idx) => {
     const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
     if (!name) return;
+    const orig = _caseEqItems[idx] || {};
+    const isNew = !orig.added_by;
     items.push({
-      id: `ceq_${items.length + 1}`,
+      id: orig.id || `ceq_${items.length + 1}`,
       name,
       why: card.querySelector(".case-eq-why")?.value || "",
       how: card.querySelector(".case-eq-how")?.value || "",
       caution: card.querySelector(".case-eq-caution")?.value || "",
+      added_by: orig.added_by || me,
+      added_at: orig.added_at || now,
+      updated_by: me,
+      updated_at: now,
     });
   });
   return items;
@@ -1212,7 +1201,18 @@ function _collectCaseEqFromDom() {
 
 function addCaseEqRow() {
   _caseEqItems = _collectCaseEqFromDom();
-  _caseEqItems.push({ name: "新器材", why: "", how: "", caution: "" });
+  const me = (currentUser && currentUser.username) || "unknown";
+  const now = new Date().toISOString().slice(0, 19);
+  _caseEqItems.push({
+    name: "新器材",
+    why: "",
+    how: "",
+    caution: "",
+    added_by: me,
+    added_at: now,
+    updated_by: me,
+    updated_at: now,
+  });
   renderCaseEqEditor();
 }
 
@@ -1479,7 +1479,7 @@ async function loadAlerts() {
   const aStart = document.getElementById("alertStart")?.value || "";
   const aEnd = document.getElementById("alertEnd")?.value || "";
   const aStage = document.getElementById("alertStage")?.value || "";
-  let url = "/api/alerts?page_size=30";
+  let url = "/api/alerts?page_size=100";
   if (onlyUnhandled) url += "&only_unhandled=true";
   if (aq) url += `&q=${encodeURIComponent(aq)}`;
   if (aStart) url += `&start_date=${encodeURIComponent(aStart)}`;
@@ -1601,11 +1601,30 @@ function vitalCard(label, value, unit, fail, hint) {
 async function handleAlert(id) {
   const note = prompt("處理說明（可留空）：", "已關懷個案並紀錄");
   if (note === null) return;
+
+  // 樂觀更新：先把畫面標記為已處理
+  const btn = document.querySelector(`button[onclick="handleAlert(${id})"]`);
+  const card = btn?.closest(".card");
+  if (card) {
+    card.style.opacity = "0.6";
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = "處理中...";
+    }
+  }
+
   try {
     await api(`/api/alerts/${id}/handle?note=${encodeURIComponent(note)}`, { method: "POST" });
-    loadAlerts();
+    // 成功後再重新載入（現在後端已優化，應該很快）
+    await loadAlerts();
   } catch (e) {
     alert(e.message);
+    // 失敗則恢復
+    if (card) card.style.opacity = "1";
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = "標記已關懷";
+    }
   }
 }
 
@@ -1616,52 +1635,28 @@ async function batchHandleSelected() {
     return;
   }
   const note = prompt("批次處理說明：", "批次標記已關懷") || "批次標記已關懷";
+
+  // 樂觀更新
+  document.querySelectorAll(".alert-check:checked").forEach((cb) => {
+    const card = cb.closest(".card");
+    if (card) card.style.opacity = "0.5";
+  });
+
   try {
     const r = await api("/api/alerts/batch-handle", {
       method: "POST",
       body: JSON.stringify({ ids, note }),
     });
     alert(`已處理 ${r.handled} 筆`);
-    loadAlerts();
+    await loadAlerts();
   } catch (e) {
     alert(e.message);
+    document.querySelectorAll(".alert-check:checked").forEach((cb) => {
+      const card = cb.closest(".card");
+      if (card) card.style.opacity = "1";
+    });
   }
 }
-
-async function pushAlertLine(id) {
-  try {
-    const r = await api(`/api/alerts/${id}/line`, { method: "POST" });
-    alert(r.ok ? "已送出 LINE" : (r.reason || r.error || "送出失敗"));
-  } catch (e) {
-    alert(e.message);
-  }
-}
-
-async function sendLineTest() {
-  const box = document.getElementById("lineTestResult");
-  if (box) box.innerHTML = '<div class="alert alert-info">傳送中...</div>';
-  try {
-    const r = await api("/api/alerts/line-test", { method: "POST" });
-    const preview = (r.preview || "").replace(/</g, "&lt;");
-    if (r.ok) {
-      box.innerHTML = `<div class="alert alert-success">已送到 LINE。<pre class="mb-0 mt-2 small">${preview}</pre></div>`;
-    } else {
-      box.innerHTML = `<div class="alert alert-warning">模擬預覽<br>${r.reason || ""}<pre class="mb-0 mt-2 small">${preview}</pre></div>`;
-    }
-  } catch (e) {
-    if (box) box.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
-  }
-}
-
-async function sendDailySummary() {
-  try {
-    const r = await api("/api/alerts/daily-summary", { method: "POST" });
-    alert(r.ok ? "每日摘要已送到 LINE" : (r.reason || "送出失敗"));
-  } catch (e) {
-    alert(e.message);
-  }
-}
-
 function showCreateUser() {
   const box = document.getElementById("createUserBox");
   box.style.display = box.style.display === "none" ? "block" : "none";
