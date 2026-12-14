@@ -1132,11 +1132,12 @@ let _caseEqItems = [];
 let _caseEqIsCustom = false;
 
 function _caseEqCardHtml(it, idx) {
-  const by = it.added_by || it.updated_by || "";
+  let by = it.added_by || it.updated_by || "";
+  if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
   const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
   const byBox = by
-    ? `<span class="badge bg-light text-dark border ms-2" title="操作人">${by}${at ? " · " + at : ""}</span>`
-    : "";
+    ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
+    : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
