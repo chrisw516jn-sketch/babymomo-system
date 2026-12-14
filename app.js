@@ -145,8 +145,9 @@ function doLogout() {
 function enterApp() {
   document.getElementById("authOverlay").style.display = "none";
   document.getElementById("app").style.display = "block";
+  const displayName = (currentUser.username === "littlesheepe") ? "物理治療師" : (currentUser.display_name || currentUser.username);
   document.getElementById("navUser").textContent =
-    `${currentUser.display_name}（${currentUser.role}）`;
+    `${displayName}（${currentUser.role}）`;
   document.querySelectorAll(".admin-only").forEach((el) => {
     el.style.display = isAdmin() ? "" : "none";
   });
@@ -1164,6 +1165,19 @@ function renderCaseEqEditor() {
   if (!box) return;
   box.innerHTML = _caseEqItems.map((it, i) => _caseEqCardHtml(it, i)).join("")
     || '<div class="text-muted small">尚無項目，請按「新增一筆」後儲存為此個案專用。</div>';
+  // 確保有新增按鈕
+  let btnRow = document.getElementById("caseEqBtnRow");
+  if (!btnRow) {
+    btnRow = document.createElement("div");
+    btnRow.id = "caseEqBtnRow";
+    btnRow.className = "mt-2";
+    btnRow.innerHTML = `
+      <button type="button" class="btn btn-sm btn-outline-primary" onclick="addCaseEqRow()">＋ 新增一筆</button>
+      <button type="button" class="btn btn-sm btn-primary ms-1" onclick="saveCaseEquipment()">儲存為此個案專用</button>
+      <span id="caseEqMsg" class="ms-2 small"></span>
+    `;
+    box.parentNode.insertBefore(btnRow, box.nextSibling);
+  }
 }
 
 function _collectCaseEqFromDom() {
