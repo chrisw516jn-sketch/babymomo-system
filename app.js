@@ -145,7 +145,7 @@ function doLogout() {
 function enterApp() {
   document.getElementById("authOverlay").style.display = "none";
   document.getElementById("app").style.display = "block";
-  const displayName = (currentUser.username === "littlesheepe") ? "物理治療師" : (currentUser.display_name || currentUser.username);
+  const displayName = (currentUser.username === "littlesheepe" || currentUser.username === "littlesheep") ? "物理治療師" : (currentUser.display_name || currentUser.username);
   document.getElementById("navUser").textContent =
     `${displayName}（${currentUser.role}）`;
   document.querySelectorAll(".admin-only").forEach((el) => {
@@ -1657,7 +1657,7 @@ async function loadUsers() {
     document.getElementById("usersBody").innerHTML = users.map((u) => `
       <tr>
         <td>${u.username}</td>
-        <td>${u.display_name}</td>
+        <td>${(u.username === "littlesheep" || u.username === "littlesheepe") ? "物理治療師" : u.display_name}</td>
         <td>${u.role}</td>
         <td>${u.is_active ? '<span class="badge bg-success">啟用</span>' : '<span class="badge bg-secondary">停用</span>'}</td>
         <td>
