@@ -87,6 +87,29 @@ function fmtTaiwanTime(iso) {
   }
 }
 
+
+/** 目前台灣時間字串（寫入客製建議用） */
+function nowTaiwanTime() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const get = (x) => (parts.find((p) => p.type === x) || {}).value || "00";
+    return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+  } catch (_) {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() + d.getTimezoneOffset() + 480);
+    return d.toISOString().slice(0, 19).replace("T", " ");
+  }
+}
+
 function stageBadge(stage) {
   const map = {
     "正常": "badge-normal",
@@ -590,6 +613,7 @@ async function loadCases() {
           </div>
           <div class="small mt-1">
             共 ${c.total_records} 筆 · 異常 ${c.abnormal_times} 次
+            ${(c.open_alerts || c.need_care) ? `<i class="bi bi-bell-fill text-danger me-1" title="需關懷"></i>` : ""}
             ${c.open_alerts ? `<span class="badge bg-danger ms-1">未處理 ${c.open_alerts}</span>` : ""}
             ${c.need_care ? '<span class="badge bg-warning text-dark ms-1">需關懷</span>' : ""}
           </div>
@@ -630,9 +654,12 @@ async function loadRecords() {
       const tr = document.createElement("tr");
       tr.style.cursor = "pointer";
       tr.onclick = () => openCase(r.id_card);
+      const careIcon = (r.open_alerts > 0 || r.need_care || (r.abnormal_count > 0))
+        ? `<i class="bi bi-bell-fill text-danger me-1" title="需關懷／有異常"></i>`
+        : "";
       tr.innerHTML = `
         <td class="text-primary">${r.id_card}</td>
-        <td>${r.user_name}</td>
+        <td>${careIcon}${r.user_name || ""}</td>
         <td>${r.gender === "M" ? "男" : "女"} / ${r.age || "-"}</td>
         <td>${r.measure_time || r.measure_date || "-"}</td>
         <td>${r.grip_strength != null ? r.grip_strength : "-"}</td>
@@ -1117,9 +1144,21 @@ async function openCase(idCard) {
     renderCaseEqEditor();
     const hint = document.getElementById("caseEqSourceHint");
     if (hint) {
-      hint.innerHTML = _caseEqIsCustom
+      let base = _caseEqIsCustom
         ? '<span class="text-success">目前為「此個案客製」內容，異常通報會優先使用。</span>'
         : '<span class="text-muted">目前為系統依數據自動產生。管理員可改成此人專用後儲存。</span>';
+      const ph = Array.isArray(eqPlan.plan_history) ? eqPlan.plan_history : [];
+      if (ph.length) {
+        const lines = ph.slice().reverse().slice(0, 6).map((h) => {
+          const who = _eqOperatorLabel(h.by || "");
+          const when = fmtTaiwanTime(h.at || "").slice(0, 16);
+          const act = h.action === "reset" ? "恢復自動" : (h.action === "save" ? "儲存客製" : (h.action || "操作"));
+          const note = h.note ? `（${h.note}）` : "";
+          return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　${act}${note}</div>`;
+        }).join("");
+        base += `<div class="mt-1"><div class="small fw-semibold">整體操作歷程</div>${lines}</div>`;
+      }
+      hint.innerHTML = base;
     }
     const eqMsg = document.getElementById("caseEqMsg");
     if (eqMsg) eqMsg.textContent = "";
@@ -1131,22 +1170,80 @@ async function openCase(idCard) {
 let _caseEqItems = [];
 let _caseEqIsCustom = false;
 
+function _eqOperatorLabel(username) {
+  if (!username) return "";
+  if (currentUser && username === currentUser.username) {
+    return currentUser.display_name || username;
+  }
+  const map = {
+    littlesheep: "復健師 littlesheep",
+    littlethanks: "littlethanks",
+    bonnie: "Bonnie",
+    chrisavicii: "Chris",
+    Netown: "Netown",
+  };
+  return map[username] || username;
+}
+
 function _caseEqCardHtml(it, idx) {
-  let by = it.added_by || it.updated_by || "";
-  if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
-  const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
-  const byBox = by
-    ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
-    : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
+  const createdBy = it.added_by || "";
+  const updatedBy = it.updated_by || "";
+  const createdAt = fmtTaiwanTime(it.added_at || "").slice(0, 16);
+  const updatedAt = fmtTaiwanTime(it.updated_at || it.added_at || "").slice(0, 16);
+  let meta = "";
+  // 整理歷程：去重；若只有「建立當下」的假編輯，不顯示修改
+  const rawHist = Array.isArray(it.history) ? it.history.filter((h) => h && h.action === "edit") : [];
+  const seen = new Set();
+  const hist = [];
+  rawHist.forEach((h) => {
+    const key = `${h.by || ""}|${h.at || ""}|${h.action || ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hist.push(h);
+  });
+  // 真正的後續修改：歷程中有與建立時間不同的編輯，或修改者/時間與建立不同
+  const createdKey = `${createdBy}|${(it.added_at || "").toString().slice(0, 16)}`;
+  const realEdits = hist.filter((h) => {
+    const k = `${h.by || ""}|${(h.at || "").toString().slice(0, 16)}`;
+    return k !== createdKey && (h.at || "") !== (it.added_at || "");
+  });
+  const reallyUpdated = realEdits.length > 0
+    || (updatedBy && createdBy && updatedBy !== createdBy)
+    || (it.updated_at && it.added_at && String(it.updated_at).slice(0, 16) !== String(it.added_at).slice(0, 16));
+
+  if (!createdBy && !updatedBy) {
+    meta = `<span class="badge bg-secondary ms-2">系統建議（尚未有人工編輯紀錄）</span>`;
+  } else {
+    const cLabel = _eqOperatorLabel(createdBy);
+    const uLabel = _eqOperatorLabel(updatedBy || createdBy);
+    if (createdBy && !reallyUpdated) {
+      meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel}${createdAt ? " · " + createdAt : ""}</span>`;
+    } else if (createdBy && reallyUpdated) {
+      meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel || "—"}${createdAt ? " · " + createdAt : ""}</span>`
+        + `<span class="badge bg-primary ms-1">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
+    } else {
+      meta = `<span class="badge bg-primary ms-2">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
+    }
+  }
+  let histHtml = "";
+  if (reallyUpdated && realEdits.length) {
+    const lines = realEdits.slice().reverse().slice(0, 8).map((h) => {
+      const who = _eqOperatorLabel(h.by || "");
+      const when = fmtTaiwanTime(h.at || "").slice(0, 16);
+      return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　編輯</div>`;
+    }).join("");
+    histHtml = `<div class="mt-1 mb-1 border-top pt-1"><div class="small fw-semibold text-secondary">編輯歷程</div>${lines}</div>`;
+  }
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
-        <div>
+        <div class="d-flex flex-wrap align-items-center gap-1">
           <strong class="small text-primary">#${idx + 1}</strong>
-          ${byBox}
+          ${meta}
         </div>
         <button type="button" class="btn btn-sm btn-outline-danger py-0 admin-only" onclick="removeCaseEqRow(${idx})">刪除</button>
       </div>
+      ${histHtml || ""}
       <div class="row g-2">
         <div class="col-md-4">
           <label class="form-label small mb-0">器材名稱</label>
@@ -1175,26 +1272,58 @@ function renderCaseEqEditor() {
     || '<div class="text-muted small">尚無項目，請按「新增一筆」後儲存為此個案專用。</div>';
 }
 
+function _normEqText(s) {
+  return String(s == null ? "" : s).replace(/\r\n/g, "\n").trim();
+}
+
 function _collectCaseEqFromDom() {
   const cards = document.querySelectorAll("#caseEqEditor [data-case-eq-idx]");
   const items = [];
-  const now = new Date().toISOString().slice(0, 19);
+  const now = nowTaiwanTime();
   const me = (currentUser && currentUser.username) || "unknown";
   cards.forEach((card, idx) => {
-    const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
+    const name = _normEqText(card.querySelector(".case-eq-name")?.value);
     if (!name) return;
     const orig = _caseEqItems[idx] || {};
-    const isNew = !orig.added_by;
+    const why = _normEqText(card.querySelector(".case-eq-why")?.value);
+    const how = _normEqText(card.querySelector(".case-eq-how")?.value);
+    const caution = _normEqText(card.querySelector(".case-eq-caution")?.value);
+    const contentChanged =
+      _normEqText(orig.name) !== name
+      || _normEqText(orig.why) !== why
+      || _normEqText(orig.how) !== how
+      || _normEqText(orig.caution) !== caution;
+
+    // 沒改過的項目：完全保留原狀態（系統建議就維持系統建議）
+    if (!contentChanged) {
+      items.push({
+        id: orig.id || ("ceq_" + (items.length + 1)),
+        name, why, how, caution,
+        added_by: orig.added_by || null,
+        added_at: orig.added_at || null,
+        updated_by: orig.updated_by || null,
+        updated_at: orig.updated_at || null,
+        history: Array.isArray(orig.history) ? orig.history.slice(-20) : [],
+        is_system: !orig.added_by,
+      });
+      return;
+    }
+
+    // 有改內容的項目才寫入操作者
+    const hist = Array.isArray(orig.history) ? orig.history.slice() : [];
+    const firstTouch = !orig.added_by;
+    if (!firstTouch) {
+      hist.push({ by: me, at: now, action: "edit" });
+    }
     items.push({
-      id: orig.id || `ceq_${items.length + 1}`,
-      name,
-      why: card.querySelector(".case-eq-why")?.value || "",
-      how: card.querySelector(".case-eq-how")?.value || "",
-      caution: card.querySelector(".case-eq-caution")?.value || "",
+      id: orig.id || ("ceq_" + (items.length + 1)),
+      name, why, how, caution,
       added_by: orig.added_by || me,
       added_at: orig.added_at || now,
-      updated_by: me,
-      updated_at: now,
+      updated_by: firstTouch ? null : me,
+      updated_at: firstTouch ? null : now,
+      history: hist.slice(-20),
+      is_system: false,
     });
   });
   return items;
@@ -1203,7 +1332,7 @@ function _collectCaseEqFromDom() {
 function addCaseEqRow() {
   _caseEqItems = _collectCaseEqFromDom();
   const me = (currentUser && currentUser.username) || "unknown";
-  const now = new Date().toISOString().slice(0, 19);
+  const now = nowTaiwanTime();
   _caseEqItems.push({
     name: "新器材",
     why: "",
@@ -1341,13 +1470,18 @@ function printCaseReport() {
 }
 
 async function addCareNote() {
-  if (!currentCaseId) return;
-  const content = document.getElementById("careNoteInput").value.trim();
+  if (!currentCaseId) {
+    alert("請先開啟個案");
+    return;
+  }
+  const input = document.getElementById("careNoteInput");
+  const content = (input && input.value || "").trim();
   if (!content) {
     alert("請輸入關懷內容");
     return;
   }
-  const next = document.getElementById("careNextDate").value || null;
+  const nextEl = document.getElementById("careNextDate");
+  const next = (nextEl && nextEl.value) || null;
   try {
     await api("/api/care-notes", {
       method: "POST",
@@ -1358,10 +1492,11 @@ async function addCareNote() {
         next_follow_date: next,
       }),
     });
-    document.getElementById("careNoteInput").value = "";
-    openCase(currentCaseId);
+    if (input) input.value = "";
+    alert("關懷紀錄已新增");
+    await openCase(currentCaseId);
   } catch (e) {
-    alert(e.message);
+    alert("新增關懷失敗：" + (e.message || e));
   }
 }
 
@@ -1459,19 +1594,36 @@ async function loadPeriodReport() {
 
 async function loadAlertCount() {
   try {
-    const data = await api("/api/alerts?only_unhandled=true&page_size=1");
-    const n = data.unhandled || 0;
-    ["alertBadge", "navAlertBadge"].forEach((id) => {
+    const data = await api("/api/alerts?page_size=1");
+    const nUnhandled = Number(data.unhandled || 0);
+    const nTotal = Number(data.total_all != null ? data.total_all : (data.total || 0));
+    // 角標改顯示「全部異常通報」筆數（與列表一致），未處理數放在 title
+    ["alertBadge", "alertNavBadge"].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
-      if (n > 0) {
+      if (nTotal > 0) {
         el.style.display = "";
-        el.textContent = n > 99 ? "99+" : n;
+        el.textContent = nTotal > 99 ? "99+" : String(nTotal);
+        el.title = `異常通報共 ${nTotal} 則（其中未處理 ${nUnhandled} 則）`;
+        if (nUnhandled > 0) {
+          el.classList.add("bg-danger");
+          el.classList.remove("bg-secondary");
+        } else {
+          el.classList.remove("bg-danger");
+          el.classList.add("bg-secondary");
+        }
       } else {
         el.style.display = "none";
       }
     });
   } catch (e) { /* ignore */ }
+}
+
+// 定時刷新角標，讓數字跟著真實資料變
+if (typeof window.__alertCountTimer === "undefined") {
+  window.__alertCountTimer = setInterval(() => {
+    if (typeof token === "string" && token) loadAlertCount();
+  }, 30000);
 }
 
 async function loadAlerts() {
@@ -1496,7 +1648,13 @@ async function loadAlerts() {
       box.innerHTML = '<div class="alert alert-success">目前沒有異常通報。</div>';
       return;
     }
-    box.innerHTML = data.items.map((a) => {
+    const nUnhandled = Number(data.unhandled || 0);
+    const nTotal = Number(data.total_all != null ? data.total_all : (data.total || data.items.length));
+    const summary = `<div class="alert alert-light border mb-3 py-2 small">
+      異常通報共 <strong>${nTotal}</strong> 則，其中未處理 <strong class="text-danger">${nUnhandled}</strong> 則。
+      若要推播到官方 LINE，請在各則通報按「傳 LINE」。
+    </div>`;
+    box.innerHTML = summary + data.items.map((a) => {
       const sevClass = a.severity === "critical" ? "border-danger" : a.severity === "warning" ? "border-warning" : "border-info";
       const sevBadge = a.severity === "critical" ? "bg-danger" : a.severity === "warning" ? "bg-warning text-dark" : "bg-info";
       const v = a.vitals || {};
@@ -1513,7 +1671,7 @@ async function loadAlerts() {
       const bmiFail = v.bmi != null && (v.bmi < 18.5 || v.bmi >= 24);
       const handled = a.is_handled
         ? `<span class="badge bg-success">已處理 by ${a.handled_by || "-"}</span>`
-        : `<button class="btn btn-sm btn-primary" onclick="handleAlert(${a.id})">標記已關懷</button>`;
+        : `<button class="btn btn-sm btn-primary" data-alert-id="${a.id}" onclick="handleAlert(${a.id})">標記已關懷</button>`;
       return `<div class="card mb-3 ${sevClass}" style="border-left-width:5px">
         <div class="card-body">
           <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-2">
@@ -1600,32 +1758,52 @@ function vitalCard(label, value, unit, fail, hint) {
 }
 
 async function handleAlert(id) {
-  const note = prompt("處理說明（可留空）：", "已關懷個案並紀錄");
-  if (note === null) return;
+  if (!id) return;
+  if (!confirm("確定將此通報標記為「已關懷」？")) return;
+  const note = "已關懷個案並紀錄";
 
-  // 樂觀更新：先把畫面標記為已處理
-  const btn = document.querySelector(`button[onclick="handleAlert(${id})"]`);
-  const card = btn?.closest(".card");
-  if (card) {
-    card.style.opacity = "0.6";
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = "處理中...";
-    }
+  const btn = document.querySelector(`button[data-alert-id="${id}"]`)
+    || document.querySelector(`button[onclick="handleAlert(${id})"]`);
+  const card = btn ? btn.closest(".card") : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "處理中...";
   }
+  if (card) card.style.opacity = "0.6";
 
   try {
     await api(`/api/alerts/${id}/handle?note=${encodeURIComponent(note)}`, { method: "POST" });
-    // 成功後再重新載入（現在後端已優化，應該很快）
-    await loadAlerts();
+    alert("已標記為已關懷");
+    try {
+      await loadAlerts();
+    } catch (e2) {
+      // 重新載入失敗仍算處理成功
+      console.warn(e2);
+    }
   } catch (e) {
-    alert(e.message);
-    // 失敗則恢復
+    alert("關懷標記失敗：" + (e.message || e));
     if (card) card.style.opacity = "1";
     if (btn) {
       btn.disabled = false;
       btn.innerHTML = "標記已關懷";
     }
+  }
+}
+
+
+async function pushAlertLine(id) {
+  if (!id) return;
+  try {
+    const result = await api(`/api/alerts/${id}/line`, { method: "POST", body: "{}" });
+    if (result && result.ok) {
+      alert("已傳送到 LINE");
+    } else {
+      const reason = (result && (result.reason || result.error)) || (result && result.results && JSON.stringify(result.results)) || "未知原因";
+      alert("LINE 傳送失敗：\n" + reason);
+    }
+    if (typeof loadAlerts === "function") loadAlerts();
+  } catch (e) {
+    alert("LINE 傳送失敗：" + (e.message || e));
   }
 }
 
@@ -1659,8 +1837,7 @@ async function batchHandleSelected() {
   }
 }
 function showCreateUser() {
-  const box = document.getElementById("createUserBox");
-  box.style.display = box.style.display === "none" ? "block" : "none";
+  alert("已關閉自行新增帳號。如需開通帳號請聯絡系統管理員。");
 }
 
 async function loadUsers() {
@@ -1684,20 +1861,7 @@ async function loadUsers() {
 }
 
 async function createUser() {
-  const username = document.getElementById("nuUser").value.trim();
-  const password = document.getElementById("nuPass").value;
-  const display_name = document.getElementById("nuName").value.trim() || username;
-  const role = document.getElementById("nuRole").value;
-  try {
-    await api("/api/users", {
-      method: "POST",
-      body: JSON.stringify({ username, password, display_name, role }),
-    });
-    alert("建立成功");
-    loadUsers();
-  } catch (e) {
-    alert(e.message);
-  }
+  alert("已關閉自行新增帳號。如需開通帳號請聯絡系統管理員。");
 }
 
 async function toggleUser(id, active) {
