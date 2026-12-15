@@ -1134,14 +1134,7 @@ let _caseEqIsCustom = false;
 function _caseEqCardHtml(it, idx) {
   let by = it.added_by || it.updated_by || "";
   if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
-  let at = "";
-  const rawAt = it.added_at || it.updated_at || "";
-  if (rawAt) {
-    const d = new Date(rawAt.endsWith("Z") ? rawAt : rawAt + "Z");
-    if (!isNaN(d)) {
-      at = d.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).replace(/\//g, "-");
-    }
-  }
+  const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
   const byBox = by
     ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
     : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
@@ -1907,14 +1900,17 @@ async function loadAudit() {
   if (q) url += `&q=${encodeURIComponent(q)}`;
   try {
     const data = await api(url);
-    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => `
-      <tr>
-        <td class="small">${a.created_at ? a.created_at.replace("T", " ").slice(0, 19) : "-"}</td>
+    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => {
+      const time = a.created_at || "-";
+      const action = a.action_zh || a.action || "-";
+      const detail = a.details_zh || a.details || "";
+      return `<tr>
+        <td class="small">${time}</td>
         <td>${a.operator || "-"}</td>
-        <td>${a.action || "-"}</td>
-        <td class="small">${a.details || ""}</td>
-      </tr>
-    `).join("") || '<tr><td colspan="4">無資料</td></tr>';
+        <td>${action}</td>
+        <td class="small">${detail}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="4">無資料</td></tr>';
   } catch (e) {
     document.getElementById("auditBody").innerHTML = `<tr><td colspan="4">${e.message}</td></tr>`;
   }
