@@ -2895,7 +2895,7 @@ def _clean_equipment_items(items) -> list:
         name = str(it.get("name") or "").strip()
         if not name:
             continue
-        cleaned.append({
+        row = {
             "id": str(it.get("id") or f"eq_{i+1}"),
             "name": name[:100],
             "why": str(it.get("why") or "")[:500],
@@ -2903,7 +2903,13 @@ def _clean_equipment_items(items) -> list:
             "caution": str(it.get("caution") or "")[:400],
             "triggers": [str(t) for t in (it.get("triggers") or ["always_abnormal"])][:10]
             if isinstance(it.get("triggers"), list) else ["always_abnormal"],
-        })
+        }
+        # 保留編輯者／時間，供畫面顯示「誰改的」
+        for k in ("added_by", "added_at", "updated_by", "updated_at"):
+            v = it.get(k)
+            if v is not None and str(v).strip() != "":
+                row[k] = str(v).strip()[:80]
+        cleaned.append(row)
     return cleaned
 
 
@@ -2958,6 +2964,20 @@ def put_case_equipment(
     items = _clean_equipment_items(payload.get("items"))
     if not items:
         raise HTTPException(400, "請至少保留一筆輔具建議")
+    try:
+        now_tw = _audit_now_tw().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        now_tw = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    who = current_user.username
+    for it in items:
+        if not it.get("added_by"):
+            it["added_by"] = who
+        if not it.get("added_at"):
+            it["added_at"] = now_tw
+        if not it.get("updated_by"):
+            it["updated_by"] = who
+        if not it.get("updated_at"):
+            it["updated_at"] = now_tw
     note = (payload.get("note") or "").strip() or None
     # 取姓名
     latest = (
