@@ -1594,31 +1594,26 @@ async function loadPeriodReport() {
 
 async function loadAlertCount() {
   try {
-    // 不帶 only_unhandled，一次取得全部／未處理真實筆數
     const data = await api("/api/alerts?page_size=1");
     const nUnhandled = Number(data.unhandled || 0);
     const nTotal = Number(data.total_all != null ? data.total_all : (data.total || 0));
-    // 角標顯示「未處理」數；title 顯示全部，方便核對
+    // 角標改顯示「全部異常通報」筆數（與列表一致），未處理數放在 title
     ["alertBadge", "alertNavBadge"].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
-      if (nUnhandled > 0) {
+      if (nTotal > 0) {
         el.style.display = "";
-        el.textContent = nUnhandled > 99 ? "99+" : String(nUnhandled);
-        el.title = `未處理 ${nUnhandled} 則（全部異常通報 ${nTotal} 則）`;
-      } else if (nTotal > 0) {
-        // 沒有未處理時仍可提示有歷史通報
-        el.style.display = "";
-        el.textContent = "0";
-        el.classList.remove("bg-danger");
-        el.classList.add("bg-secondary");
-        el.title = `目前無未處理通報（全部 ${nTotal} 則）`;
+        el.textContent = nTotal > 99 ? "99+" : String(nTotal);
+        el.title = `異常通報共 ${nTotal} 則（其中未處理 ${nUnhandled} 則）`;
+        if (nUnhandled > 0) {
+          el.classList.add("bg-danger");
+          el.classList.remove("bg-secondary");
+        } else {
+          el.classList.remove("bg-danger");
+          el.classList.add("bg-secondary");
+        }
       } else {
         el.style.display = "none";
-      }
-      if (nUnhandled > 0) {
-        el.classList.add("bg-danger");
-        el.classList.remove("bg-secondary");
       }
     });
   } catch (e) { /* ignore */ }
@@ -1653,7 +1648,13 @@ async function loadAlerts() {
       box.innerHTML = '<div class="alert alert-success">目前沒有異常通報。</div>';
       return;
     }
-    box.innerHTML = data.items.map((a) => {
+    const nUnhandled = Number(data.unhandled || 0);
+    const nTotal = Number(data.total_all != null ? data.total_all : (data.total || data.items.length));
+    const summary = `<div class="alert alert-light border mb-3 py-2 small">
+      異常通報共 <strong>${nTotal}</strong> 則，其中未處理 <strong class="text-danger">${nUnhandled}</strong> 則。
+      若要推播到官方 LINE，請在各則通報按「傳 LINE」。
+    </div>`;
+    box.innerHTML = summary + data.items.map((a) => {
       const sevClass = a.severity === "critical" ? "border-danger" : a.severity === "warning" ? "border-warning" : "border-info";
       const sevBadge = a.severity === "critical" ? "bg-danger" : a.severity === "warning" ? "bg-warning text-dark" : "bg-info";
       const v = a.vitals || {};
