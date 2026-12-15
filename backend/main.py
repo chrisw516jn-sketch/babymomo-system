@@ -124,10 +124,52 @@ def get_equipment_catalog(db: Session) -> list:
     return get_default_equipment_catalog()
 
 
+def _parse_case_equipment_blob(raw: str):
+    """解析 items_json：舊版 list；新版 {items, plan_history, use_auto}。"""
+    if not raw:
+        return None, [], False
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None, [], False
+    if isinstance(data, list):
+        return (data if data else None), [], False
+    if isinstance(data, dict):
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        hist = data.get("plan_history") if isinstance(data.get("plan_history"), list) else []
+        use_auto = bool(data.get("use_auto"))
+        if use_auto or not items:
+            return None, hist, True
+        return items, hist, False
+    return None, [], False
+
+
 def get_case_equipment_items(db: Session, id_card: str) -> Optional[list]:
     """取得個案客製化輔具建議；若無則回傳 None（改用系統自動）。"""
     if not id_card or CaseEquipmentPlan is None:
         return None
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    if not row or not row.items_json:
+        return None
+    items, _hist, use_auto = _parse_case_equipment_blob(row.items_json)
+    if use_auto:
+        return None
+    return items
+
+
+def get_case_equipment_plan_meta(db: Session, id_card: str) -> dict:
+    if not id_card or CaseEquipmentPlan is None:
+        return {"plan_history": [], "use_auto": True, "is_custom": False}
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    if not row or not row.items_json:
+        return {"plan_history": [], "use_auto": True, "is_custom": False}
+    items, hist, use_auto = _parse_case_equipment_blob(row.items_json)
+    return {
+        "plan_history": hist[-30:],
+        "use_auto": bool(use_auto or items is None),
+        "is_custom": bool(items) and not use_auto,
+    }
+
     row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
     if not row or not row.items_json:
         return None
@@ -2174,6 +2216,7 @@ def get_case(
             "is_custom": custom_items is not None,
             "items": custom_items if custom_items is not None else intervention.get("equipment") or [],
             "source": "custom" if custom_items is not None else "auto",
+            **get_case_equipment_plan_meta(db, id_card),
         },
         "suggested_retest_date": suggested_retest_date(
             latest.sarcopenia_stage, latest.measure_date
@@ -2909,6 +2952,17 @@ def _clean_equipment_items(items) -> list:
             v = it.get(k)
             if v is not None and str(v).strip() != "":
                 row[k] = str(v).strip()[:80]
+        hist = it.get("history")
+        if isinstance(hist, list):
+            row["history"] = [
+                {
+                    "by": str(h.get("by") or "")[:50],
+                    "at": str(h.get("at") or "")[:30],
+                    "action": str(h.get("action") or "edit")[:20],
+                }
+                for h in hist[-20:]
+                if isinstance(h, dict) and (h.get("by") or h.get("at"))
+            ]
         cleaned.append(row)
     return cleaned
 
@@ -2958,7 +3012,7 @@ def put_case_equipment(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "superadmin")),
 ):
-    """為單一個案儲存客製化運動輔具建議（覆蓋系統自動）。"""
+    """為單一個案儲存客製化運動輔具建議（覆蓋系統自動）。保留歷程。"""
     if CaseEquipmentPlan is None:
         raise HTTPException(500, "CaseEquipmentPlan 模型未載入")
     items = _clean_equipment_items(payload.get("items"))
@@ -2969,17 +3023,40 @@ def put_case_equipment(
     except Exception:
         now_tw = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     who = current_user.username
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    old_items, plan_history, _ua = _parse_case_equipment_blob(row.items_json if row else "")
+    old_by_id = {}
+    if old_items:
+        for oi in old_items:
+            if isinstance(oi, dict) and oi.get("id"):
+                old_by_id[str(oi.get("id"))] = oi
     for it in items:
-        if not it.get("added_by"):
-            it["added_by"] = who
-        if not it.get("added_at"):
-            it["added_at"] = now_tw
-        if not it.get("updated_by"):
+        oid = str(it.get("id") or "")
+        prev = old_by_id.get(oid) or {}
+        hist = list(it.get("history") or [])
+        if not hist and isinstance(prev.get("history"), list):
+            hist = list(prev.get("history") or [])
+        changed = (
+            not prev
+            or (it.get("name") or "") != (prev.get("name") or "")
+            or (it.get("why") or "") != (prev.get("why") or "")
+            or (it.get("how") or "") != (prev.get("how") or "")
+            or (it.get("caution") or "") != (prev.get("caution") or "")
+        )
+        it["added_by"] = it.get("added_by") or prev.get("added_by") or who
+        it["added_at"] = it.get("added_at") or prev.get("added_at") or now_tw
+        if changed:
             it["updated_by"] = who
-        if not it.get("updated_at"):
             it["updated_at"] = now_tw
+            hist.append({"by": who, "at": now_tw, "action": "edit"})
+        else:
+            it["updated_by"] = prev.get("updated_by") or it.get("updated_by") or it.get("added_by") or who
+            it["updated_at"] = prev.get("updated_at") or it.get("updated_at") or it.get("added_at") or now_tw
+        it["history"] = hist[-20:]
+    plan_history = list(plan_history or [])
+    plan_history.append({"by": who, "at": now_tw, "action": "save", "note": f"儲存客製 {len(items)} 筆"})
+    blob = {"items": items, "plan_history": plan_history[-30:], "use_auto": False}
     note = (payload.get("note") or "").strip() or None
-    # 取姓名
     latest = (
         db.query(Measurement)
         .filter(Measurement.id_card == id_card)
@@ -2987,8 +3064,7 @@ def put_case_equipment(
         .first()
     )
     user_name = (latest.user_name if latest else None) or payload.get("user_name")
-    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
-    value = json.dumps(items, ensure_ascii=False)
+    value = json.dumps(blob, ensure_ascii=False)
     if row:
         row.items_json = value
         row.note = note
@@ -3004,7 +3080,14 @@ def put_case_equipment(
         ))
     db.commit()
     add_audit(db, current_user.username, "case_equipment_save", f"{id_card} count={len(items)}")
-    return {"ok": True, "id_card": id_card, "is_custom": True, "source": "custom", "items": items}
+    return {
+        "ok": True,
+        "id_card": id_card,
+        "is_custom": True,
+        "source": "custom",
+        "items": items,
+        "plan_history": plan_history[-30:],
+    }
 
 
 @app.delete("/api/cases/{id_card}/equipment", tags=["Cases"])
@@ -3013,15 +3096,42 @@ def delete_case_equipment(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "superadmin")),
 ):
-    """刪除個案客製建議，恢復系統依數據自動產生。"""
+    """恢復系統自動建議，並留下誰操作過的歷程。"""
     if CaseEquipmentPlan is None:
         raise HTTPException(500, "CaseEquipmentPlan 模型未載入")
+    try:
+        now_tw = _audit_now_tw().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        now_tw = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    who = current_user.username
     row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    plan_history = []
+    if row and row.items_json:
+        _items, plan_history, _ua = _parse_case_equipment_blob(row.items_json)
+    plan_history = list(plan_history or [])
+    plan_history.append({"by": who, "at": now_tw, "action": "reset", "note": "恢復系統自動建議"})
+    blob = {"items": [], "plan_history": plan_history[-30:], "use_auto": True}
+    value = json.dumps(blob, ensure_ascii=False)
     if row:
-        db.delete(row)
-        db.commit()
-        add_audit(db, current_user.username, "case_equipment_reset", id_card)
-    return {"ok": True, "id_card": id_card, "is_custom": False, "source": "auto"}
+        row.items_json = value
+        row.updated_by = who
+    else:
+        db.add(CaseEquipmentPlan(
+            id_card=id_card,
+            user_name=None,
+            items_json=value,
+            note=None,
+            updated_by=who,
+        ))
+    db.commit()
+    add_audit(db, current_user.username, "case_equipment_reset", f"{id_card} by={who}")
+    return {
+        "ok": True,
+        "id_card": id_card,
+        "is_custom": False,
+        "source": "auto",
+        "plan_history": plan_history[-30:],
+    }
 
 
 @app.get("/api/settings/equipment", tags=["Settings"])

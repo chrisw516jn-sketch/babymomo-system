@@ -1140,9 +1140,21 @@ async function openCase(idCard) {
     renderCaseEqEditor();
     const hint = document.getElementById("caseEqSourceHint");
     if (hint) {
-      hint.innerHTML = _caseEqIsCustom
+      let base = _caseEqIsCustom
         ? '<span class="text-success">目前為「此個案客製」內容，異常通報會優先使用。</span>'
         : '<span class="text-muted">目前為系統依數據自動產生。管理員可改成此人專用後儲存。</span>';
+      const ph = Array.isArray(eqPlan.plan_history) ? eqPlan.plan_history : [];
+      if (ph.length) {
+        const lines = ph.slice().reverse().slice(0, 6).map((h) => {
+          const who = _eqOperatorLabel(h.by || "");
+          const when = fmtTaiwanTime(h.at || "").slice(0, 16);
+          const act = h.action === "reset" ? "恢復自動" : (h.action === "save" ? "儲存客製" : (h.action || "操作"));
+          const note = h.note ? `（${h.note}）` : "";
+          return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　${act}${note}</div>`;
+        }).join("");
+        base += `<div class="mt-1"><div class="small fw-semibold">整體操作歷程</div>${lines}</div>`;
+      }
+      hint.innerHTML = base;
     }
     const eqMsg = document.getElementById("caseEqMsg");
     if (eqMsg) eqMsg.textContent = "";
@@ -1189,6 +1201,17 @@ function _caseEqCardHtml(it, idx) {
         + `<span class="badge bg-primary ms-1">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
     }
   }
+  const hist = Array.isArray(it.history) ? it.history : [];
+  let histHtml = "";
+  if (hist.length) {
+    const lines = hist.slice().reverse().slice(0, 8).map((h) => {
+      const who = _eqOperatorLabel(h.by || "");
+      const when = fmtTaiwanTime(h.at || "").slice(0, 16);
+      const act = h.action === "edit" ? "編輯" : (h.action || "操作");
+      return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　${act}</div>`;
+    }).join("");
+    histHtml = `<div class="mt-1 mb-1 border-top pt-1"><div class="small fw-semibold text-secondary">編輯歷程</div>${lines}</div>`;
+  }
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
@@ -1198,6 +1221,7 @@ function _caseEqCardHtml(it, idx) {
         </div>
         <button type="button" class="btn btn-sm btn-outline-danger py-0 admin-only" onclick="removeCaseEqRow(${idx})">刪除</button>
       </div>
+      ${histHtml || ""}
       <div class="row g-2">
         <div class="col-md-4">
           <label class="form-label small mb-0">器材名稱</label>
@@ -1245,6 +1269,10 @@ function _collectCaseEqFromDom() {
       || how !== (orig.how || "")
       || caution !== (orig.caution || "")
       || !orig.added_by;
+    const hist = Array.isArray(orig.history) ? orig.history.slice() : [];
+    if (changed) {
+      hist.push({ by: me, at: now, action: "edit" });
+    }
     items.push({
       id: orig.id || ("ceq_" + (items.length + 1)),
       name,
@@ -1255,6 +1283,7 @@ function _collectCaseEqFromDom() {
       added_at: orig.added_at || now,
       updated_by: changed ? me : (orig.updated_by || orig.added_by || me),
       updated_at: changed ? now : (orig.updated_at || orig.added_at || now),
+      history: hist.slice(-20),
     });
   });
   return items;
