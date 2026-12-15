@@ -1718,6 +1718,23 @@ async function handleAlert(id) {
   }
 }
 
+
+async function pushAlertLine(id) {
+  if (!id) return;
+  try {
+    const result = await api(`/api/alerts/${id}/line`, { method: "POST", body: "{}" });
+    if (result && result.ok) {
+      alert("已傳送到 LINE");
+    } else {
+      const reason = (result && (result.reason || result.error)) || (result && result.results && JSON.stringify(result.results)) || "未知原因";
+      alert("LINE 傳送失敗：\n" + reason);
+    }
+    if (typeof loadAlerts === "function") loadAlerts();
+  } catch (e) {
+    alert("LINE 傳送失敗：" + (e.message || e));
+  }
+}
+
 async function batchHandleSelected() {
   const ids = [...document.querySelectorAll(".alert-check:checked")].map((el) => parseInt(el.value, 10));
   if (!ids.length) {
