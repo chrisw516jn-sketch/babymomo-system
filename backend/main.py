@@ -3052,29 +3052,29 @@ def put_case_equipment(
             or _n(it.get("how")) != _n(prev.get("how"))
             or _n(it.get("caution")) != _n(prev.get("caution"))
         )
-        it["added_by"] = it.get("added_by") or prev.get("added_by") or who
-        it["added_at"] = it.get("added_at") or prev.get("added_at") or now_tw
+        # 只有內容有改的項目才登記操作者；其餘維持系統建議（無 added_by）
         if content_changed:
-            it["updated_by"] = who
-            it["updated_at"] = now_tw
-            # 避免同一秒重複灌一筆
-            last = hist[-1] if hist else None
-            if not (last and last.get("by") == who and last.get("action") == "edit" and last.get("at") == now_tw):
-                hist.append({"by": who, "at": now_tw, "action": "edit"})
-        else:
-            # 完全保留舊紀錄，不因「整批儲存」被改寫
-            if prev.get("updated_by"):
-                it["updated_by"] = prev.get("updated_by")
-            elif it.get("updated_by"):
-                pass
-            else:
+            first_touch = not (prev.get("added_by") or it.get("added_by"))
+            it["added_by"] = it.get("added_by") or prev.get("added_by") or who
+            it["added_at"] = it.get("added_at") or prev.get("added_at") or now_tw
+            if first_touch:
+                # 第一次從系統建議改成人工：只記建立，不記編輯
                 it["updated_by"] = None
-            if prev.get("updated_at"):
-                it["updated_at"] = prev.get("updated_at")
-            elif it.get("updated_at"):
-                pass
-            else:
                 it["updated_at"] = None
+            else:
+                it["updated_by"] = who
+                it["updated_at"] = now_tw
+                last = hist[-1] if hist else None
+                if not (last and last.get("by") == who and last.get("action") == "edit" and last.get("at") == now_tw):
+                    hist.append({"by": who, "at": now_tw, "action": "edit"})
+        else:
+            # 沒改內容：完全沿用舊值，絕不改成目前登入者
+            it["added_by"] = prev.get("added_by") or it.get("added_by") or None
+            it["added_at"] = prev.get("added_at") or it.get("added_at") or None
+            it["updated_by"] = prev.get("updated_by") or None
+            it["updated_at"] = prev.get("updated_at") or None
+            if not hist and isinstance(prev.get("history"), list):
+                hist = [h for h in prev.get("history") if isinstance(h, dict)]
         it["history"] = [h for h in hist if isinstance(h, dict) and h.get("action") == "edit"][-20:]
     # 清理：未改內容的項目，拿掉「與建立同一秒」的假編輯歷程
     for it in items:

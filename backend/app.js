@@ -613,6 +613,7 @@ async function loadCases() {
           </div>
           <div class="small mt-1">
             共 ${c.total_records} 筆 · 異常 ${c.abnormal_times} 次
+            ${(c.open_alerts || c.need_care) ? `<i class="bi bi-bell-fill text-danger me-1" title="需關懷"></i>` : ""}
             ${c.open_alerts ? `<span class="badge bg-danger ms-1">未處理 ${c.open_alerts}</span>` : ""}
             ${c.need_care ? '<span class="badge bg-warning text-dark ms-1">需關懷</span>' : ""}
           </div>
@@ -653,9 +654,12 @@ async function loadRecords() {
       const tr = document.createElement("tr");
       tr.style.cursor = "pointer";
       tr.onclick = () => openCase(r.id_card);
+      const careIcon = (r.open_alerts > 0 || r.need_care || (r.abnormal_count > 0))
+        ? `<i class="bi bi-bell-fill text-danger me-1" title="需關懷／有異常"></i>`
+        : "";
       tr.innerHTML = `
         <td class="text-primary">${r.id_card}</td>
-        <td>${r.user_name}</td>
+        <td>${careIcon}${r.user_name || ""}</td>
         <td>${r.gender === "M" ? "男" : "女"} / ${r.age || "-"}</td>
         <td>${r.measure_time || r.measure_date || "-"}</td>
         <td>${r.grip_strength != null ? r.grip_strength : "-"}</td>
@@ -1280,7 +1284,6 @@ function _collectCaseEqFromDom() {
   cards.forEach((card, idx) => {
     const name = _normEqText(card.querySelector(".case-eq-name")?.value);
     if (!name) return;
-    // 用卡片上的 idx 對回原始資料；不要因缺 added_by 就當成有修改
     const orig = _caseEqItems[idx] || {};
     const why = _normEqText(card.querySelector(".case-eq-why")?.value);
     const how = _normEqText(card.querySelector(".case-eq-how")?.value);
@@ -1290,22 +1293,37 @@ function _collectCaseEqFromDom() {
       || _normEqText(orig.why) !== why
       || _normEqText(orig.how) !== how
       || _normEqText(orig.caution) !== caution;
+
+    // 沒改過的項目：完全保留原狀態（系統建議就維持系統建議）
+    if (!contentChanged) {
+      items.push({
+        id: orig.id || ("ceq_" + (items.length + 1)),
+        name, why, how, caution,
+        added_by: orig.added_by || null,
+        added_at: orig.added_at || null,
+        updated_by: orig.updated_by || null,
+        updated_at: orig.updated_at || null,
+        history: Array.isArray(orig.history) ? orig.history.slice(-20) : [],
+        is_system: !orig.added_by,
+      });
+      return;
+    }
+
+    // 有改內容的項目才寫入操作者
     const hist = Array.isArray(orig.history) ? orig.history.slice() : [];
-    if (contentChanged) {
+    const firstTouch = !orig.added_by;
+    if (!firstTouch) {
       hist.push({ by: me, at: now, action: "edit" });
     }
     items.push({
       id: orig.id || ("ceq_" + (items.length + 1)),
-      name,
-      why,
-      how,
-      caution,
-      // 首次儲存補上建立者，但不算「編輯」
+      name, why, how, caution,
       added_by: orig.added_by || me,
       added_at: orig.added_at || now,
-      updated_by: contentChanged ? me : (orig.updated_by || orig.added_by || null),
-      updated_at: contentChanged ? now : (orig.updated_at || orig.added_at || null),
+      updated_by: firstTouch ? null : me,
+      updated_at: firstTouch ? null : now,
       history: hist.slice(-20),
+      is_system: false,
     });
   });
   return items;
