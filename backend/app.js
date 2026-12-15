@@ -1900,14 +1900,17 @@ async function loadAudit() {
   if (q) url += `&q=${encodeURIComponent(q)}`;
   try {
     const data = await api(url);
-    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => `
-      <tr>
-        <td class="small">${a.created_at ? a.created_at.replace("T", " ").slice(0, 19) : "-"}</td>
+    document.getElementById("auditBody").innerHTML = (data.items || []).map((a) => {
+      const time = a.created_at || "-";
+      const action = a.action_zh || a.action || "-";
+      const detail = a.details_zh || a.details || "";
+      return `<tr>
+        <td class="small">${time}</td>
         <td>${a.operator || "-"}</td>
-        <td>${a.action || "-"}</td>
-        <td class="small">${a.details || ""}</td>
-      </tr>
-    `).join("") || '<tr><td colspan="4">無資料</td></tr>';
+        <td>${action}</td>
+        <td class="small">${detail}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="4">無資料</td></tr>';
   } catch (e) {
     document.getElementById("auditBody").innerHTML = `<tr><td colspan="4">${e.message}</td></tr>`;
   }

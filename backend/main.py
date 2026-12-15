@@ -218,22 +218,31 @@ def on_startup():
     try:
         # 不再刪除白名單外帳號，避免 Render Free 重啟後手動建立的帳號被清掉
         # 預設帳號（含個管師）：不存在就建立；已存在則同步密碼／顯示名稱／角色
+        def _pwd(username: str, default: str) -> str:
+            key = "BABYMOMO_PWD_" + username.upper()
+            val = os.getenv(key)
+            if val is None or str(val).strip() == "":
+                return default
+            return str(val).strip()
+
         defaults = [
-            ("bonnie", "Aa960723", "Bonnie (系統管理員)", "superadmin", "Bonnie960723@gmail.com"),
-            ("chrisavicii", "Aa0965652118", "Chris (超級管理員)", "superadmin", "chrisw516jn@gmail.com"),
-            ("littlethanks", "Aa0610", "館管理員", "admin", None),
-            ("Netown", "Aa0225991228", "Netown (管理員)", "admin", None),
-            ("nurse1", "Nurse1234", "護理師小美", "nurse", None),
-            ("care1", "Care1234", "照顧服務員小華", "caregiver", None),
+            ("bonnie", _pwd("bonnie", "Aa960723"), "Bonnie (系統管理員)", "superadmin", "Bonnie960723@gmail.com"),
+            ("chrisavicii", _pwd("chrisavicii", "Aa0965652118"), "Chris (超級管理員)", "superadmin", "chrisw516jn@gmail.com"),
+            ("littlethanks", _pwd("littlethanks", "Aa0610"), "各館師 littlethanks", "staff", None),
+            ("Netown", _pwd("Netown", "Aa0225991228"), "Netown (管理員)", "admin", None),
+            ("nurse1", _pwd("nurse1", "Nurse1234"), "護理師小美", "nurse", None),
+            ("care1", _pwd("care1", "Care1234"), "照顧服務員小華", "caregiver", None),
             # 個管師（staff）— Render Free 重啟後會自動補回
-            ("TF005", "0650810", "個管師 TF005", "staff", None),
-            ("TF022", "0541224", "個管師 TF022", "staff", None),
-            ("TF030", "0730304", "個管師 TF030", "staff", None),
-            ("TF041", "0880217", "個管師 TF041", "staff", None),
-            ("TF045", "0651105", "個管師 TF045", "staff", None),
-            ("littlesheep", "0820404", "個管師 littlesheep", "staff", None),
+            ("TF005", _pwd("TF005", "0650810"), "個管師 TF005", "staff", None),
+            ("TF022", _pwd("TF022", "0541224"), "個管師 TF022", "staff", None),
+            ("TF030", _pwd("TF030", "0730304"), "個管師 TF030", "staff", None),
+            ("TF041", _pwd("TF041", "0880217"), "個管師 TF041", "staff", None),
+            ("TF045", _pwd("TF045", "0651105"), "個管師 TF045", "staff", None),
+            ("littlesheep", _pwd("littlesheep", "0820404"), "個管師 littlesheep", "staff", None),
         ]
         for username, pwd, display, role, email in defaults:
+            if not pwd:
+                continue
             existing = get_user_by_username(db, username)
             if existing:
                 existing.hashed_password = get_password_hash(pwd)
@@ -360,8 +369,134 @@ def purge_duplicate_measurements(db: Session) -> tuple:
     return len(to_delete_ids), names[:40]
 
 
+# 台灣時區（UTC+8）
+TW_TZ = timezone(timedelta(hours=8))
+
+AUDIT_ACTION_ZH = {
+    "login": "登入系統",
+    "create_user": "新增帳號",
+    "update_user": "更新帳號",
+    "create_measurement": "新增檢測紀錄",
+    "delete_measurement": "刪除檢測紀錄",
+    "delete_case": "刪除個案",
+    "delete_exercise": "刪除運動紀錄",
+    "migrate_exercise": "遷移運動紀錄",
+    "netown_exercise": "運動輔具上傳",
+    "netown_upload": "Netown 檢測上傳",
+    "import": "匯入資料",
+    "dedupe": "清除重複資料",
+    "export_pdf": "匯出 PDF 報告",
+    "backup_db": "備份資料庫",
+    "care_note": "新增關懷紀錄",
+    "handle_alert": "處理異常通報",
+    "batch_handle_alerts": "批次處理異常通報",
+    "line_alert": "發送 LINE 通報",
+    "daily_summary": "每日摘要",
+    "update_thresholds": "更新門檻設定",
+    "case_equipment_save": "儲存個案運動輔具",
+    "case_equipment_reset": "重置個案運動輔具",
+    "update_equipment": "更新運動輔具設定",
+    "reset_equipment": "重置運動輔具預設",
+    "feedback": "意見回饋",
+    "self_heal": "系統自動修復",
+    "resolve_issue": "處理系統健檢",
+}
+
+
+def _audit_now_tw():
+    return datetime.now(TW_TZ)
+
+
+def _fmt_audit_time(dt) -> str:
+    """將資料庫時間轉成台灣時間字串。"""
+    if not dt:
+        return ""
+    try:
+        if dt.tzinfo is None:
+            # SQLite / 舊資料多半是 UTC naive
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(dt)[:19].replace("T", " ")
+
+
+def _audit_action_zh(action: str) -> str:
+    if not action:
+        return "-"
+    return AUDIT_ACTION_ZH.get(action, action)
+
+
+def _audit_details_zh(action: str, details: str) -> str:
+    """把常見英文細節轉成較好讀的中文。"""
+    d = (details or "").strip()
+    if not d:
+        return ""
+    # 已是中文為主的描述直接保留
+    if action == "login":
+        return d  # 已有「登入成功」
+    if action in ("netown_exercise", "netown_upload"):
+        # 例：A123 type=ResistanceExercise time=2026-12-15 10:07:36
+        parts = {}
+        tokens = d.split()
+        id_card = tokens[0] if tokens else ""
+        for t in tokens[1:]:
+            if "=" in t:
+                k, v = t.split("=", 1)
+                parts[k] = v
+        typ = parts.get("type", "")
+        typ_zh = {
+            "ResistanceExercise": "阻力訓練",
+            "AerobicExercise": "有氧運動",
+            "GripStrength": "握力",
+            "Vital": "生理量測",
+            "BodyComposition": "身體組成",
+        }.get(typ, typ or "運動／檢測")
+        when = parts.get("time", "")
+        bits = [f"個案編號 {id_card}" if id_card else "", f"類型：{typ_zh}"]
+        if when:
+            bits.append(f"時間：{when}")
+        return "，".join([b for b in bits if b])
+    if action == "create_user":
+        # user role=staff
+        return f"新增帳號資料：{d}".replace(" role=", "，角色 ")
+    if action == "update_user":
+        return f"更新帳號：{d}"
+    if action == "create_measurement":
+        return f"新增檢測：{d}"
+    if action == "delete_measurement":
+        return f"刪除檢測紀錄（{d}）"
+    if action == "delete_case":
+        return d.replace("id_card=", "身分證=").replace(" meas=", "，檢測筆數 ").replace(" alerts=", "，通報 ").replace(" exercises=", "，運動 ")
+    if action == "delete_exercise":
+        return f"刪除運動紀錄（{d}）"
+    if action == "import":
+        return d.replace("file=", "檔案 ").replace(" success=", "，成功 ").replace(" skipped=", "，略過 ").replace(" failed=", "，失敗 ").replace(" deleted=", "，刪重 ")
+    if action == "dedupe":
+        return d.replace("deleted=", "刪除重複 ")
+    if action == "handle_alert":
+        return d.replace("alert=", "通報編號 ").strip()
+    if action == "batch_handle_alerts":
+        return d.replace("count=", "處理筆數 ")
+    if action == "line_alert":
+        return d.replace("alert=", "通報 ").replace(" ok=", "，發送成功=" )
+    if action == "case_equipment_save":
+        return d.replace(" count=", "，項目數 ")
+    if action == "update_equipment":
+        return d.replace("count=", "項目數 ")
+    if action == "feedback":
+        return d.replace("id=", "編號 ").replace(" cat=", "，分類 ").replace(" line_ok=", "，LINE成功 ")
+    if action == "resolve_issue":
+        return d.replace("id=", "問題 ").replace(" status=", "，狀態 ")
+    return d
+
+
 def add_audit(db: Session, operator: str, action: str, details: str = ""):
-    db.add(AuditLog(operator=operator, action=action, details=details))
+    db.add(AuditLog(
+        operator=operator,
+        action=action,
+        details=details,
+        created_at=_audit_now_tw(),
+    ))
     db.commit()
 
 
@@ -2762,10 +2897,6 @@ def _clean_equipment_items(items) -> list:
             "caution": str(it.get("caution") or "")[:400],
             "triggers": [str(t) for t in (it.get("triggers") or ["always_abnormal"])][:10]
             if isinstance(it.get("triggers"), list) else ["always_abnormal"],
-            "added_by": str(it.get("added_by") or "")[:50],
-            "added_at": str(it.get("added_at") or "")[:30],
-            "updated_by": str(it.get("updated_by") or "")[:50],
-            "updated_at": str(it.get("updated_at") or "")[:30],
         })
     return cleaned
 
@@ -2964,8 +3095,11 @@ def list_audit_logs(
                 "id": a.id,
                 "operator": a.operator,
                 "action": a.action,
+                "action_zh": _audit_action_zh(a.action),
                 "details": a.details,
-                "created_at": a.created_at.isoformat() if a.created_at else None,
+                "details_zh": _audit_details_zh(a.action, a.details or ""),
+                "created_at": _fmt_audit_time(a.created_at),
+                "created_at_raw": a.created_at.isoformat() if a.created_at else None,
             }
             for a in items
         ],
