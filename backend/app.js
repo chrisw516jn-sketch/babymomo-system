@@ -1596,12 +1596,13 @@ async function loadAlertCount() {
   try {
     const data = await api("/api/alerts?only_unhandled=true&page_size=1");
     const n = data.unhandled || 0;
-    ["alertBadge", "navAlertBadge"].forEach((id) => {
+    // 右上角數字 + 側邊「異常通報」角標
+    ["alertBadge", "alertNavBadge"].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
       if (n > 0) {
         el.style.display = "";
-        el.textContent = n > 99 ? "99+" : n;
+        el.textContent = n > 99 ? "99+" : String(n);
       } else {
         el.style.display = "none";
       }
