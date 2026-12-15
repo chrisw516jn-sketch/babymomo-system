@@ -1187,14 +1187,31 @@ function _caseEqCardHtml(it, idx) {
   const createdAt = fmtTaiwanTime(it.added_at || "").slice(0, 16);
   const updatedAt = fmtTaiwanTime(it.updated_at || it.added_at || "").slice(0, 16);
   let meta = "";
+  // 整理歷程：去重；若只有「建立當下」的假編輯，不顯示修改
+  const rawHist = Array.isArray(it.history) ? it.history.filter((h) => h && h.action === "edit") : [];
+  const seen = new Set();
+  const hist = [];
+  rawHist.forEach((h) => {
+    const key = `${h.by || ""}|${h.at || ""}|${h.action || ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hist.push(h);
+  });
+  // 真正的後續修改：歷程中有與建立時間不同的編輯，或修改者/時間與建立不同
+  const createdKey = `${createdBy}|${(it.added_at || "").toString().slice(0, 16)}`;
+  const realEdits = hist.filter((h) => {
+    const k = `${h.by || ""}|${(h.at || "").toString().slice(0, 16)}`;
+    return k !== createdKey && (h.at || "") !== (it.added_at || "");
+  });
+  const reallyUpdated = realEdits.length > 0
+    || (updatedBy && createdBy && updatedBy !== createdBy)
+    || (it.updated_at && it.added_at && String(it.updated_at).slice(0, 16) !== String(it.added_at).slice(0, 16));
+
   if (!createdBy && !updatedBy) {
     meta = `<span class="badge bg-secondary ms-2">系統建議（尚未有人工編輯紀錄）</span>`;
   } else {
     const cLabel = _eqOperatorLabel(createdBy);
     const uLabel = _eqOperatorLabel(updatedBy || createdBy);
-    const histArr = Array.isArray(it.history) ? it.history : [];
-    const hasEdit = histArr.some((h) => h && h.action === "edit");
-    const reallyUpdated = hasEdit && updatedBy && (updatedBy !== createdBy || (it.updated_at && it.added_at && it.updated_at !== it.added_at));
     if (createdBy && !reallyUpdated) {
       meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel}${createdAt ? " · " + createdAt : ""}</span>`;
     } else if (createdBy && reallyUpdated) {
@@ -1204,10 +1221,9 @@ function _caseEqCardHtml(it, idx) {
       meta = `<span class="badge bg-primary ms-2">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
     }
   }
-  const hist = Array.isArray(it.history) ? it.history.filter((h) => h && h.action === "edit") : [];
   let histHtml = "";
-  if (hist.length) {
-    const lines = hist.slice().reverse().slice(0, 8).map((h) => {
+  if (reallyUpdated && realEdits.length) {
+    const lines = realEdits.slice().reverse().slice(0, 8).map((h) => {
       const who = _eqOperatorLabel(h.by || "");
       const when = fmtTaiwanTime(h.at || "").slice(0, 16);
       return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　編輯</div>`;

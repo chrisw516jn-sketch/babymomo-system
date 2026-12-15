@@ -3076,6 +3076,28 @@ def put_case_equipment(
             else:
                 it["updated_at"] = None
         it["history"] = [h for h in hist if isinstance(h, dict) and h.get("action") == "edit"][-20:]
+    # 清理：未改內容的項目，拿掉「與建立同一秒」的假編輯歷程
+    for it in items:
+        hist = [h for h in (it.get("history") or []) if isinstance(h, dict) and h.get("action") == "edit"]
+        added_at = str(it.get("added_at") or "")
+        cleaned = []
+        seen = set()
+        for h in hist:
+            key = f"{h.get('by')}|{h.get('at')}|{h.get('action')}"
+            if key in seen:
+                continue
+            seen.add(key)
+            # 與建立時間相同的「編輯」視為建立當下誤記，略過
+            if added_at and str(h.get("at") or "")[:16] == added_at[:16] and str(h.get("by") or "") == str(it.get("added_by") or ""):
+                continue
+            cleaned.append(h)
+        it["history"] = cleaned[-20:]
+        if not cleaned:
+            # 沒有真正後續編輯就不要顯示最後修改
+            if str(it.get("updated_at") or "")[:16] == str(it.get("added_at") or "")[:16] and str(it.get("updated_by") or "") == str(it.get("added_by") or ""):
+                it["updated_by"] = None
+                it["updated_at"] = None
+
     plan_history = list(plan_history or [])
     plan_history.append({"by": who, "at": now_tw, "action": "save", "note": f"儲存客製 {len(items)} 筆"})
     blob = {"items": items, "plan_history": plan_history[-30:], "use_auto": False}
