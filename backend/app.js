@@ -1154,19 +1154,47 @@ async function openCase(idCard) {
 let _caseEqItems = [];
 let _caseEqIsCustom = false;
 
+function _eqOperatorLabel(username) {
+  if (!username) return "";
+  if (currentUser && username === currentUser.username) {
+    return currentUser.display_name || username;
+  }
+  const map = {
+    littlesheep: "復健師 littlesheep",
+    littlethanks: "littlethanks",
+    bonnie: "Bonnie",
+    chrisavicii: "Chris",
+    Netown: "Netown",
+  };
+  return map[username] || username;
+}
+
 function _caseEqCardHtml(it, idx) {
-  let by = it.added_by || it.updated_by || "";
-  if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
-  const at = fmtTaiwanTime(it.updated_at || it.added_at || "").slice(0, 16);
-  const byBox = by
-    ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
-    : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
+  const createdBy = it.added_by || "";
+  const updatedBy = it.updated_by || "";
+  const createdAt = fmtTaiwanTime(it.added_at || "").slice(0, 16);
+  const updatedAt = fmtTaiwanTime(it.updated_at || it.added_at || "").slice(0, 16);
+  let meta = "";
+  if (!createdBy && !updatedBy) {
+    meta = `<span class="badge bg-secondary ms-2">系統建議（尚未有人工編輯紀錄）</span>`;
+  } else {
+    const cLabel = _eqOperatorLabel(createdBy);
+    const uLabel = _eqOperatorLabel(updatedBy || createdBy);
+    const samePerson = (updatedBy || createdBy) === createdBy;
+    const sameTime = (it.updated_at || it.added_at) === it.added_at;
+    if (createdBy && (!updatedBy || (samePerson && sameTime))) {
+      meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel}${createdAt ? " · " + createdAt : ""}</span>`;
+    } else {
+      meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel || "—"}${createdAt ? " · " + createdAt : ""}</span>`
+        + `<span class="badge bg-primary ms-1">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
+    }
+  }
   return `
     <div class="border rounded p-2 bg-white" data-case-eq-idx="${idx}">
       <div class="d-flex justify-content-between align-items-center mb-1">
-        <div>
+        <div class="d-flex flex-wrap align-items-center gap-1">
           <strong class="small text-primary">#${idx + 1}</strong>
-          ${byBox}
+          ${meta}
         </div>
         <button type="button" class="btn btn-sm btn-outline-danger py-0 admin-only" onclick="removeCaseEqRow(${idx})">刪除</button>
       </div>
@@ -1207,17 +1235,26 @@ function _collectCaseEqFromDom() {
     const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
     if (!name) return;
     const orig = _caseEqItems[idx] || {};
-    const isNew = !orig.added_by;
+    const why = card.querySelector(".case-eq-why")?.value || "";
+    const how = card.querySelector(".case-eq-how")?.value || "";
+    const caution = card.querySelector(".case-eq-caution")?.value || "";
+    // 只有內容真的有改，才更新「最後修改」人／時間，避免全部變成同一人
+    const changed = !orig.name
+      || name !== (orig.name || "")
+      || why !== (orig.why || "")
+      || how !== (orig.how || "")
+      || caution !== (orig.caution || "")
+      || !orig.added_by;
     items.push({
-      id: orig.id || `ceq_${items.length + 1}`,
+      id: orig.id || ("ceq_" + (items.length + 1)),
       name,
-      why: card.querySelector(".case-eq-why")?.value || "",
-      how: card.querySelector(".case-eq-how")?.value || "",
-      caution: card.querySelector(".case-eq-caution")?.value || "",
+      why,
+      how,
+      caution,
       added_by: orig.added_by || me,
       added_at: orig.added_at || now,
-      updated_by: me,
-      updated_at: now,
+      updated_by: changed ? me : (orig.updated_by || orig.added_by || me),
+      updated_at: changed ? now : (orig.updated_at || orig.added_at || now),
     });
   });
   return items;
