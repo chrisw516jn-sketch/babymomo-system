@@ -1594,20 +1594,41 @@ async function loadPeriodReport() {
 
 async function loadAlertCount() {
   try {
-    const data = await api("/api/alerts?only_unhandled=true&page_size=1");
-    const n = data.unhandled || 0;
-    // 右上角數字 + 側邊「異常通報」角標
+    // 不帶 only_unhandled，一次取得全部／未處理真實筆數
+    const data = await api("/api/alerts?page_size=1");
+    const nUnhandled = Number(data.unhandled || 0);
+    const nTotal = Number(data.total_all != null ? data.total_all : (data.total || 0));
+    // 角標顯示「未處理」數；title 顯示全部，方便核對
     ["alertBadge", "alertNavBadge"].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
-      if (n > 0) {
+      if (nUnhandled > 0) {
         el.style.display = "";
-        el.textContent = n > 99 ? "99+" : String(n);
+        el.textContent = nUnhandled > 99 ? "99+" : String(nUnhandled);
+        el.title = `未處理 ${nUnhandled} 則（全部異常通報 ${nTotal} 則）`;
+      } else if (nTotal > 0) {
+        // 沒有未處理時仍可提示有歷史通報
+        el.style.display = "";
+        el.textContent = "0";
+        el.classList.remove("bg-danger");
+        el.classList.add("bg-secondary");
+        el.title = `目前無未處理通報（全部 ${nTotal} 則）`;
       } else {
         el.style.display = "none";
       }
+      if (nUnhandled > 0) {
+        el.classList.add("bg-danger");
+        el.classList.remove("bg-secondary");
+      }
     });
   } catch (e) { /* ignore */ }
+}
+
+// 定時刷新角標，讓數字跟著真實資料變
+if (typeof window.__alertCountTimer === "undefined") {
+  window.__alertCountTimer = setInterval(() => {
+    if (typeof token === "string" && token) loadAlertCount();
+  }, 30000);
 }
 
 async function loadAlerts() {

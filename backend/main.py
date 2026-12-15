@@ -2644,9 +2644,9 @@ def list_alerts(
     if role not in ("superadmin", "admin", "company_admin"):
         query = query.filter(Alert.target_roles.ilike(f"%{role}%"))
     if only_unread:
-        query = query.filter(Alert.is_read == False)
+        query = query.filter(or_(Alert.is_read == False, Alert.is_read.is_(None)))
     if only_unhandled:
-        query = query.filter(Alert.is_handled == False)
+        query = query.filter(or_(Alert.is_handled == False, Alert.is_handled.is_(None)))
     if q:
         like = f"%{q.strip()}%"
         query = query.filter(or_(Alert.id_card.ilike(like), Alert.user_name.ilike(like)))
@@ -2711,9 +2711,10 @@ def list_alerts(
             "measure_time": rec.measure_time,
         }
 
-    # 計數獨立查詢
-    unread = db.query(Alert).filter(Alert.is_read == False).count()
-    unhandled = db.query(Alert).filter(Alert.is_handled == False).count()
+    # 計數獨立查詢（null 也算未讀／未處理）
+    unread = db.query(Alert).filter(or_(Alert.is_read == False, Alert.is_read.is_(None))).count()
+    unhandled = db.query(Alert).filter(or_(Alert.is_handled == False, Alert.is_handled.is_(None))).count()
+    total_all = db.query(Alert).count()
 
     result_items = []
     for a in items:
@@ -2725,6 +2726,7 @@ def list_alerts(
         "total": total,
         "unread": unread,
         "unhandled": unhandled,
+        "total_all": total_all,
         "page": page,
         "items": result_items,
     }
