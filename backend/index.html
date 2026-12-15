@@ -255,8 +255,34 @@
     <div id="view-import" style="display:none">
       <div class="card p-3">
         <h6 class="fw-bold">匯入檢測資料</h6>
-        <input type="file" id="importFile" class="form-control form-control-sm mb-2" accept=".csv,.xlsx" />
+        <input type="file" id="importFile" class="form-control form-control-sm mb-2" accept=".csv,.xlsx,.xls" />
         <button class="btn btn-sm btn-primary" onclick="doImport()">上傳匯入</button>
+        <div class="mt-3 p-3 rounded border bg-light small">
+          <div class="fw-semibold mb-1"><i class="bi bi-info-circle me-1"></i>上傳格式小提示</div>
+          <ul class="mb-2 ps-3">
+            <li>支援檔案：<strong>.csv</strong>、<strong>.xlsx</strong>、<strong>.xls</strong>（Excel）</li>
+            <li>CSV 請用 <strong>UTF-8</strong> 編碼（Excel 另存 CSV UTF-8 最穩）</li>
+            <li>第一列必須是<strong>欄位標題</strong>，第二列開始才是資料</li>
+            <li><strong>身分證</strong>（或 id_card）為必要欄；姓名建議一併提供</li>
+          </ul>
+          <div class="text-muted mb-1">常用欄位名稱（可用中文或英文，擇一即可）：</div>
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered mb-0 bg-white">
+              <thead class="table-light"><tr><th>內容</th><th>可用標題範例</th></tr></thead>
+              <tbody>
+                <tr><td>身分證</td><td>身分證、身分證字號、id_card</td></tr>
+                <tr><td>姓名</td><td>姓名、長者姓名、user_name</td></tr>
+                <tr><td>性別</td><td>性別、gender（男/女 或 M/F）</td></tr>
+                <tr><td>年齡／身高／體重</td><td>年齡、身高、體重</td></tr>
+                <tr><td>握力／坐站／走路</td><td>握力、五次坐站、走路時間（或 TUG）</td></tr>
+                <tr><td>SMI／體脂</td><td>SMI、骨骼肌指數、體脂率</td></tr>
+                <tr><td>血壓／脈搏</td><td>收縮壓、舒張壓、脈搏</td></tr>
+                <tr><td>檢測日期</td><td>日期、檢測日期、量測日期</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="text-muted mt-2">若上傳失敗，請確認副檔名正確、第一列有標題，且至少有「身分證」欄。</div>
+        </div>
         <div id="importResult" class="mt-2"></div>
       </div>
     </div>
@@ -317,7 +343,7 @@
 </div>
 </div>
 
-<script src="app.js?v=20261215bell9"></script>
+<script src="app.js?v=20261215importtip"></script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
