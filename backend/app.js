@@ -1192,23 +1192,25 @@ function _caseEqCardHtml(it, idx) {
   } else {
     const cLabel = _eqOperatorLabel(createdBy);
     const uLabel = _eqOperatorLabel(updatedBy || createdBy);
-    const samePerson = (updatedBy || createdBy) === createdBy;
-    const sameTime = (it.updated_at || it.added_at) === it.added_at;
-    if (createdBy && (!updatedBy || (samePerson && sameTime))) {
+    const histArr = Array.isArray(it.history) ? it.history : [];
+    const hasEdit = histArr.some((h) => h && h.action === "edit");
+    const reallyUpdated = hasEdit && updatedBy && (updatedBy !== createdBy || (it.updated_at && it.added_at && it.updated_at !== it.added_at));
+    if (createdBy && !reallyUpdated) {
       meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel}${createdAt ? " · " + createdAt : ""}</span>`;
-    } else {
+    } else if (createdBy && reallyUpdated) {
       meta = `<span class="badge bg-success text-white ms-2">建立：${cLabel || "—"}${createdAt ? " · " + createdAt : ""}</span>`
         + `<span class="badge bg-primary ms-1">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
+    } else {
+      meta = `<span class="badge bg-primary ms-2">最後修改：${uLabel}${updatedAt ? " · " + updatedAt : ""}</span>`;
     }
   }
-  const hist = Array.isArray(it.history) ? it.history : [];
+  const hist = Array.isArray(it.history) ? it.history.filter((h) => h && h.action === "edit") : [];
   let histHtml = "";
   if (hist.length) {
     const lines = hist.slice().reverse().slice(0, 8).map((h) => {
       const who = _eqOperatorLabel(h.by || "");
       const when = fmtTaiwanTime(h.at || "").slice(0, 16);
-      const act = h.action === "edit" ? "編輯" : (h.action || "操作");
-      return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　${act}</div>`;
+      return `<div class="small text-muted">· ${when || "-"}　${who || "-"}　編輯</div>`;
     }).join("");
     histHtml = `<div class="mt-1 mb-1 border-top pt-1"><div class="small fw-semibold text-secondary">編輯歷程</div>${lines}</div>`;
   }
@@ -1250,27 +1252,30 @@ function renderCaseEqEditor() {
     || '<div class="text-muted small">尚無項目，請按「新增一筆」後儲存為此個案專用。</div>';
 }
 
+function _normEqText(s) {
+  return String(s == null ? "" : s).replace(/\r\n/g, "\n").trim();
+}
+
 function _collectCaseEqFromDom() {
   const cards = document.querySelectorAll("#caseEqEditor [data-case-eq-idx]");
   const items = [];
   const now = nowTaiwanTime();
   const me = (currentUser && currentUser.username) || "unknown";
   cards.forEach((card, idx) => {
-    const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
+    const name = _normEqText(card.querySelector(".case-eq-name")?.value);
     if (!name) return;
+    // 用卡片上的 idx 對回原始資料；不要因缺 added_by 就當成有修改
     const orig = _caseEqItems[idx] || {};
-    const why = card.querySelector(".case-eq-why")?.value || "";
-    const how = card.querySelector(".case-eq-how")?.value || "";
-    const caution = card.querySelector(".case-eq-caution")?.value || "";
-    // 只有內容真的有改，才更新「最後修改」人／時間，避免全部變成同一人
-    const changed = !orig.name
-      || name !== (orig.name || "")
-      || why !== (orig.why || "")
-      || how !== (orig.how || "")
-      || caution !== (orig.caution || "")
-      || !orig.added_by;
+    const why = _normEqText(card.querySelector(".case-eq-why")?.value);
+    const how = _normEqText(card.querySelector(".case-eq-how")?.value);
+    const caution = _normEqText(card.querySelector(".case-eq-caution")?.value);
+    const contentChanged =
+      _normEqText(orig.name) !== name
+      || _normEqText(orig.why) !== why
+      || _normEqText(orig.how) !== how
+      || _normEqText(orig.caution) !== caution;
     const hist = Array.isArray(orig.history) ? orig.history.slice() : [];
-    if (changed) {
+    if (contentChanged) {
       hist.push({ by: me, at: now, action: "edit" });
     }
     items.push({
@@ -1279,10 +1284,11 @@ function _collectCaseEqFromDom() {
       why,
       how,
       caution,
+      // 首次儲存補上建立者，但不算「編輯」
       added_by: orig.added_by || me,
       added_at: orig.added_at || now,
-      updated_by: changed ? me : (orig.updated_by || orig.added_by || me),
-      updated_at: changed ? now : (orig.updated_at || orig.added_at || now),
+      updated_by: contentChanged ? me : (orig.updated_by || orig.added_by || null),
+      updated_at: contentChanged ? now : (orig.updated_at || orig.added_at || null),
       history: hist.slice(-20),
     });
   });
@@ -1430,13 +1436,18 @@ function printCaseReport() {
 }
 
 async function addCareNote() {
-  if (!currentCaseId) return;
-  const content = document.getElementById("careNoteInput").value.trim();
+  if (!currentCaseId) {
+    alert("請先開啟個案");
+    return;
+  }
+  const input = document.getElementById("careNoteInput");
+  const content = (input && input.value || "").trim();
   if (!content) {
     alert("請輸入關懷內容");
     return;
   }
-  const next = document.getElementById("careNextDate").value || null;
+  const nextEl = document.getElementById("careNextDate");
+  const next = (nextEl && nextEl.value) || null;
   try {
     await api("/api/care-notes", {
       method: "POST",
@@ -1447,10 +1458,11 @@ async function addCareNote() {
         next_follow_date: next,
       }),
     });
-    document.getElementById("careNoteInput").value = "";
-    openCase(currentCaseId);
+    if (input) input.value = "";
+    alert("關懷紀錄已新增");
+    await openCase(currentCaseId);
   } catch (e) {
-    alert(e.message);
+    alert("新增關懷失敗：" + (e.message || e));
   }
 }
 
@@ -1602,7 +1614,7 @@ async function loadAlerts() {
       const bmiFail = v.bmi != null && (v.bmi < 18.5 || v.bmi >= 24);
       const handled = a.is_handled
         ? `<span class="badge bg-success">已處理 by ${a.handled_by || "-"}</span>`
-        : `<button class="btn btn-sm btn-primary" onclick="handleAlert(${a.id})">標記已關懷</button>`;
+        : `<button class="btn btn-sm btn-primary" data-alert-id="${a.id}" onclick="handleAlert(${a.id})">標記已關懷</button>`;
       return `<div class="card mb-3 ${sevClass}" style="border-left-width:5px">
         <div class="card-body">
           <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-2">
@@ -1689,27 +1701,30 @@ function vitalCard(label, value, unit, fail, hint) {
 }
 
 async function handleAlert(id) {
-  const note = prompt("處理說明（可留空）：", "已關懷個案並紀錄");
-  if (note === null) return;
+  if (!id) return;
+  if (!confirm("確定將此通報標記為「已關懷」？")) return;
+  const note = "已關懷個案並紀錄";
 
-  // 樂觀更新：先把畫面標記為已處理
-  const btn = document.querySelector(`button[onclick="handleAlert(${id})"]`);
-  const card = btn?.closest(".card");
-  if (card) {
-    card.style.opacity = "0.6";
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = "處理中...";
-    }
+  const btn = document.querySelector(`button[data-alert-id="${id}"]`)
+    || document.querySelector(`button[onclick="handleAlert(${id})"]`);
+  const card = btn ? btn.closest(".card") : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "處理中...";
   }
+  if (card) card.style.opacity = "0.6";
 
   try {
     await api(`/api/alerts/${id}/handle?note=${encodeURIComponent(note)}`, { method: "POST" });
-    // 成功後再重新載入（現在後端已優化，應該很快）
-    await loadAlerts();
+    alert("已標記為已關懷");
+    try {
+      await loadAlerts();
+    } catch (e2) {
+      // 重新載入失敗仍算處理成功
+      console.warn(e2);
+    }
   } catch (e) {
-    alert(e.message);
-    // 失敗則恢復
+    alert("關懷標記失敗：" + (e.message || e));
     if (card) card.style.opacity = "1";
     if (btn) {
       btn.disabled = false;

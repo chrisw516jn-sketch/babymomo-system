@@ -3030,29 +3030,52 @@ def put_case_equipment(
         for oi in old_items:
             if isinstance(oi, dict) and oi.get("id"):
                 old_by_id[str(oi.get("id"))] = oi
+    def _n(s):
+        return str(s or "").replace("\r\n", "\n").strip()
+
     for it in items:
         oid = str(it.get("id") or "")
         prev = old_by_id.get(oid) or {}
+        # 若 id 對不到，再用名稱對（避免 id 漂移造成全部被當成新項目）
+        if not prev and old_items:
+            for oi in old_items:
+                if isinstance(oi, dict) and _n(oi.get("name")) == _n(it.get("name")):
+                    prev = oi
+                    break
         hist = list(it.get("history") or [])
         if not hist and isinstance(prev.get("history"), list):
-            hist = list(prev.get("history") or [])
-        changed = (
-            not prev
-            or (it.get("name") or "") != (prev.get("name") or "")
-            or (it.get("why") or "") != (prev.get("why") or "")
-            or (it.get("how") or "") != (prev.get("how") or "")
-            or (it.get("caution") or "") != (prev.get("caution") or "")
+            hist = [h for h in prev.get("history") if isinstance(h, dict)]
+        # 只比對內容文字；缺 prev / 首次建立 不算「編輯」
+        content_changed = bool(prev) and (
+            _n(it.get("name")) != _n(prev.get("name"))
+            or _n(it.get("why")) != _n(prev.get("why"))
+            or _n(it.get("how")) != _n(prev.get("how"))
+            or _n(it.get("caution")) != _n(prev.get("caution"))
         )
         it["added_by"] = it.get("added_by") or prev.get("added_by") or who
         it["added_at"] = it.get("added_at") or prev.get("added_at") or now_tw
-        if changed:
+        if content_changed:
             it["updated_by"] = who
             it["updated_at"] = now_tw
-            hist.append({"by": who, "at": now_tw, "action": "edit"})
+            # 避免同一秒重複灌一筆
+            last = hist[-1] if hist else None
+            if not (last and last.get("by") == who and last.get("action") == "edit" and last.get("at") == now_tw):
+                hist.append({"by": who, "at": now_tw, "action": "edit"})
         else:
-            it["updated_by"] = prev.get("updated_by") or it.get("updated_by") or it.get("added_by") or who
-            it["updated_at"] = prev.get("updated_at") or it.get("updated_at") or it.get("added_at") or now_tw
-        it["history"] = hist[-20:]
+            # 完全保留舊紀錄，不因「整批儲存」被改寫
+            if prev.get("updated_by"):
+                it["updated_by"] = prev.get("updated_by")
+            elif it.get("updated_by"):
+                pass
+            else:
+                it["updated_by"] = None
+            if prev.get("updated_at"):
+                it["updated_at"] = prev.get("updated_at")
+            elif it.get("updated_at"):
+                pass
+            else:
+                it["updated_at"] = None
+        it["history"] = [h for h in hist if isinstance(h, dict) and h.get("action") == "edit"][-20:]
     plan_history = list(plan_history or [])
     plan_history.append({"by": who, "at": now_tw, "action": "save", "note": f"儲存客製 {len(items)} 筆"})
     blob = {"items": items, "plan_history": plan_history[-30:], "use_auto": False}
