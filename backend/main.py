@@ -225,20 +225,26 @@ def on_startup():
                 return default
             return str(val).strip()
 
+        # 移除不再使用的示範帳號
+        for _drop in ("nurse1", "care1"):
+            _u = get_user_by_username(db, _drop)
+            if _u:
+                db.delete(_u)
+        db.commit()
+
         defaults = [
             ("bonnie", _pwd("bonnie", "Aa960723"), "Bonnie (系統管理員)", "superadmin", "Bonnie960723@gmail.com"),
             ("chrisavicii", _pwd("chrisavicii", "Aa0965652118"), "Chris (超級管理員)", "superadmin", "chrisw516jn@gmail.com"),
-            ("littlethanks", _pwd("littlethanks", "Aa0610"), "各館師 littlethanks", "staff", None),
+            ("littlethanks", _pwd("littlethanks", "Aa0610"), "littlethanks", "staff", None),
             ("Netown", _pwd("Netown", "Aa0225991228"), "Netown (管理員)", "admin", None),
-            ("nurse1", _pwd("nurse1", "Nurse1234"), "護理師小美", "nurse", None),
-            ("care1", _pwd("care1", "Care1234"), "照顧服務員小華", "caregiver", None),
             # 個管師（staff）— Render Free 重啟後會自動補回
             ("TF005", _pwd("TF005", "0650810"), "個管師 TF005", "staff", None),
             ("TF022", _pwd("TF022", "0541224"), "個管師 TF022", "staff", None),
             ("TF030", _pwd("TF030", "0730304"), "個管師 TF030", "staff", None),
             ("TF041", _pwd("TF041", "0880217"), "個管師 TF041", "staff", None),
             ("TF045", _pwd("TF045", "0651105"), "個管師 TF045", "staff", None),
-            ("littlesheep", _pwd("littlesheep", "0820404"), "個管師 littlesheep", "staff", None),
+            # 復健師
+            ("littlesheep", _pwd("littlesheep", "0820404"), "復健師 littlesheep", "staff", None),
         ]
         for username, pwd, display, role, email in defaults:
             if not pwd:
