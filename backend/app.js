@@ -1719,8 +1719,7 @@ async function batchHandleSelected() {
   }
 }
 function showCreateUser() {
-  const box = document.getElementById("createUserBox");
-  box.style.display = box.style.display === "none" ? "block" : "none";
+  alert("已關閉自行新增帳號。如需開通帳號請聯絡系統管理員。");
 }
 
 async function loadUsers() {
@@ -1744,20 +1743,7 @@ async function loadUsers() {
 }
 
 async function createUser() {
-  const username = document.getElementById("nuUser").value.trim();
-  const password = document.getElementById("nuPass").value;
-  const display_name = document.getElementById("nuName").value.trim() || username;
-  const role = document.getElementById("nuRole").value;
-  try {
-    await api("/api/users", {
-      method: "POST",
-      body: JSON.stringify({ username, password, display_name, role }),
-    });
-    alert("建立成功");
-    loadUsers();
-  } catch (e) {
-    alert(e.message);
-  }
+  alert("已關閉自行新增帳號。如需開通帳號請聯絡系統管理員。");
 }
 
 async function toggleUser(id, active) {
