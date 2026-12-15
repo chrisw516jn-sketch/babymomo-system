@@ -87,6 +87,29 @@ function fmtTaiwanTime(iso) {
   }
 }
 
+
+/** 目前台灣時間字串（寫入客製建議用） */
+function nowTaiwanTime() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const get = (x) => (parts.find((p) => p.type === x) || {}).value || "00";
+    return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+  } catch (_) {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() + d.getTimezoneOffset() + 480);
+    return d.toISOString().slice(0, 19).replace("T", " ");
+  }
+}
+
 function stageBadge(stage) {
   const map = {
     "正常": "badge-normal",
@@ -1134,7 +1157,7 @@ let _caseEqIsCustom = false;
 function _caseEqCardHtml(it, idx) {
   let by = it.added_by || it.updated_by || "";
   if (by === "littlesheepe" || by === "littlesheep") by = "物理治療師";
-  const at = (it.added_at || it.updated_at || "").slice(0, 16).replace("T", " ");
+  const at = fmtTaiwanTime(it.updated_at || it.added_at || "").slice(0, 16);
   const byBox = by
     ? `<span class="badge bg-success text-white ms-2" title="提議人">提議 by ${by}${at ? " · " + at : ""}</span>`
     : `<span class="badge bg-secondary ms-2">未記錄操作人</span>`;
@@ -1178,7 +1201,7 @@ function renderCaseEqEditor() {
 function _collectCaseEqFromDom() {
   const cards = document.querySelectorAll("#caseEqEditor [data-case-eq-idx]");
   const items = [];
-  const now = new Date().toISOString().slice(0, 19);
+  const now = nowTaiwanTime();
   const me = (currentUser && currentUser.username) || "unknown";
   cards.forEach((card, idx) => {
     const name = card.querySelector(".case-eq-name")?.value?.trim() || "";
@@ -1203,7 +1226,7 @@ function _collectCaseEqFromDom() {
 function addCaseEqRow() {
   _caseEqItems = _collectCaseEqFromDom();
   const me = (currentUser && currentUser.username) || "unknown";
-  const now = new Date().toISOString().slice(0, 19);
+  const now = nowTaiwanTime();
   _caseEqItems.push({
     name: "新器材",
     why: "",
