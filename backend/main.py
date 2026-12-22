@@ -1226,6 +1226,34 @@ def get_measurement(
     return rec
 
 
+
+@app.put("/api/measurements/{record_id}", tags=["Measurements"])
+def update_measurement(
+    record_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rec = db.query(Measurement).filter(Measurement.id == record_id).first()
+    if not rec:
+        raise HTTPException(404, "找不到紀錄")
+    allowed = ["grip_strength", "chair_stand_time", "walking_time", "smi", "body_fat",
+               "systolic", "diastolic", "pulse", "height", "weight", "bmi"]
+    for k in allowed:
+        if k in payload and payload[k] is not None:
+            try:
+                setattr(rec, k, float(payload[k]) if payload[k] != "" else None)
+            except (ValueError, TypeError):
+                setattr(rec, k, payload[k])
+    try:
+        _recalc_measurement(db, rec)
+    except Exception:
+        pass
+    db.commit()
+    add_audit(db, current_user.username, "update_measurement", f"id={record_id}")
+    return {"ok": True}
+
+
 @app.delete("/api/measurements/{record_id}", tags=["Measurements"])
 def delete_measurement(
     record_id: int,
