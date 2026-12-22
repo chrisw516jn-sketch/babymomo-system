@@ -128,6 +128,9 @@ window.stageBadge = stageBadge;
 function isAdmin() {
   return currentUser && ["superadmin", "admin", "company_admin"].includes(currentUser.role);
 }
+function canEdit() {
+  return !!currentUser; // 所有登入者（含 staff）都能編輯
+}
 
 async function doLogin() {
   const username = document.getElementById("loginUsername").value.trim();
@@ -874,10 +877,23 @@ async function openCase(idCard) {
         note = pass ? "達標" : "未達標";
       }
       const noteHtml = note ? `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>` : "";
+      const userNote = loadMetricNote(currentCaseId, m.label);
+      const noteInput = canEdit() ? `<input class="form-control form-control-sm mt-1" placeholder="備註（空白原因或說明）..." 
+        value="${userNote.replace(/"/g, """)}"
+        onchange="saveMetricNote('${currentCaseId}', '${m.label}', this.value)"
+        style="font-size:12px">` : "";
       return `<div class="col-6 col-md-3"><div class="photo-metric">
         <div class="d-flex justify-content-between small text-muted"><span>${m.icon} ${m.label}</span><span>${m.hint || ""}</span></div>
-        <div class="val">${m.val != null ? m.val : "-"} <small class="fs-6 text-muted fw-normal">${m.unit || ""}</small></div>
+        <div class="val">
+          ${canEdit() && ["握力測量","五次坐站","走路時間","骨骼肌量 SMI"].includes(m.label)
+            ? `<input type="number" step="0.01" class="form-control form-control-sm d-inline-block" style="width:90px"
+                 value="${m.val != null ? m.val : ""}"
+                 onchange="saveMetric('${currentCaseId}', '${m.label}', this.value, ${latest.id || 0})">`
+            : (m.val != null ? m.val : "-")}
+          <small class="fs-6 text-muted fw-normal">${m.unit || ""}</small>
+        </div>
         ${noteHtml}
+        ${noteInput}
       </div></div>`;
     }).join("");
 
@@ -2232,4 +2248,45 @@ async function submitFeedback() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+async function saveMetric(idCard, label, value, recordId) {
+  if (!recordId) { alert("找不到紀錄 ID"); return; }
+  const fieldMap = {
+    "握力測量": "grip_strength",
+    "五次坐站": "chair_stand_time",
+    "走路時間": "walking_time",
+    "骨骼肌量 SMI": "smi"
+  };
+  const field = fieldMap[label];
+  if (!field) return;
+  try {
+    await api(`/api/measurements/${recordId}`, {
+      method: "PUT",
+      body: JSON.stringify({ [field]: parseFloat(value) || null })
+    });
+    const el = event?.target;
+    if (el) {
+      el.style.borderColor = "#198754";
+      setTimeout(() => el.style.borderColor = "", 800);
+    }
+  } catch (e) {
+    alert("儲存失敗：" + (e.message || String(e)));
+  }
+}
+
+function saveMetricNote(idCard, label, note) {
+  if (!note.trim()) return;
+  const key = `metric_note_${idCard}_${label}`;
+  localStorage.setItem(key, note.trim());
+  const el = event?.target;
+  if (el) {
+    el.style.borderColor = "#198754";
+    setTimeout(() => el.style.borderColor = "", 1000);
+  }
+}
+
+function loadMetricNote(idCard, label) {
+  const key = `metric_note_${idCard}_${label}`;
+  return localStorage.getItem(key) || "";
 }
