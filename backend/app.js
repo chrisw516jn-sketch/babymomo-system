@@ -879,7 +879,7 @@ async function openCase(idCard) {
       const noteHtml = note ? `<div class="small ${String(note).includes("未")||String(note).includes("偏高") ? "text-danger" : "text-success"}">${note}</div>` : "";
       const userNote = loadMetricNote(currentCaseId, m.label);
       const noteInput = canEdit() ? `<input class="form-control form-control-sm mt-1" placeholder="備註（空白原因或說明）..." 
-        value="${userNote.replace(/"/g, """)}"
+        value="${(userNote || "").replace(/&/g, '&').replace(/"/g, '"').replace(/</g, '<')}"
         onchange="saveMetricNote('${currentCaseId}', '${m.label}', this.value)"
         style="font-size:12px">` : "";
       return `<div class="col-6 col-md-3"><div class="photo-metric">
