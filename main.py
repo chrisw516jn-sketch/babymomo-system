@@ -10,6 +10,7 @@ from datetime import timedelta, datetime, timezone
 import io
 import csv
 import os
+import threading
 import json
 from openpyxl import load_workbook
 
@@ -20,7 +21,7 @@ try:
 except Exception:
     pass
 
-from database import engine, get_db, Base
+from database import engine, get_db, Base, optimize_sqlite, DATABASE_URL
 from models import User, Measurement, AuditLog, Alert, CareNote, SystemConfig
 try:
     from models import Feedback
@@ -124,10 +125,52 @@ def get_equipment_catalog(db: Session) -> list:
     return get_default_equipment_catalog()
 
 
+def _parse_case_equipment_blob(raw: str):
+    """解析 items_json：舊版 list；新版 {items, plan_history, use_auto}。"""
+    if not raw:
+        return None, [], False
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None, [], False
+    if isinstance(data, list):
+        return (data if data else None), [], False
+    if isinstance(data, dict):
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        hist = data.get("plan_history") if isinstance(data.get("plan_history"), list) else []
+        use_auto = bool(data.get("use_auto"))
+        if use_auto or not items:
+            return None, hist, True
+        return items, hist, False
+    return None, [], False
+
+
 def get_case_equipment_items(db: Session, id_card: str) -> Optional[list]:
     """取得個案客製化輔具建議；若無則回傳 None（改用系統自動）。"""
     if not id_card or CaseEquipmentPlan is None:
         return None
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    if not row or not row.items_json:
+        return None
+    items, _hist, use_auto = _parse_case_equipment_blob(row.items_json)
+    if use_auto:
+        return None
+    return items
+
+
+def get_case_equipment_plan_meta(db: Session, id_card: str) -> dict:
+    if not id_card or CaseEquipmentPlan is None:
+        return {"plan_history": [], "use_auto": True, "is_custom": False}
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    if not row or not row.items_json:
+        return {"plan_history": [], "use_auto": True, "is_custom": False}
+    items, hist, use_auto = _parse_case_equipment_blob(row.items_json)
+    return {
+        "plan_history": hist[-30:],
+        "use_auto": bool(use_auto or items is None),
+        "is_custom": bool(items) and not use_auto,
+    }
+
     row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
     if not row or not row.items_json:
         return None
@@ -211,9 +254,76 @@ def _alert_item_dict(db: Session, a: Alert, include_plan: bool = False) -> dict:
     }
 
 
+
+# ---------- 資料庫定期整理（避免越用越卡） ----------
+_last_db_optimize_at = None
+_db_optimize_lock = threading.Lock()
+
+def run_db_maintenance(full_vacuum: bool = False, audit_keep_days: int = 90) -> dict:
+    """ANALYZE / optimize；可選 VACUUM；清理過舊操作日誌。"""
+    global _last_db_optimize_at
+    info = {"ok": True, "vacuum": full_vacuum, "audit_deleted": 0}
+    try:
+        from datetime import timedelta
+        opt = optimize_sqlite(full_vacuum=full_vacuum)
+        info["sqlite"] = opt
+    except Exception as e:
+        info["sqlite_error"] = str(e)
+    # 清理過舊 audit log，避免日誌表無限長大
+    try:
+        db = next(get_db())
+        try:
+            if AuditLog is not None and audit_keep_days and audit_keep_days > 0:
+                # created_at 可能是字串或 datetime
+                cutoff = (datetime.now() - timedelta(days=audit_keep_days)).strftime("%Y-%m-%d")
+                q = db.query(AuditLog)
+                # 盡量用字串比較兼容 SQLite 字串時間
+                deleted = 0
+                try:
+                    deleted = q.filter(AuditLog.created_at < cutoff).delete(synchronize_session=False)
+                except Exception:
+                    # 若欄位型別不同，逐筆略過
+                    deleted = 0
+                db.commit()
+                info["audit_deleted"] = int(deleted or 0)
+        finally:
+            db.close()
+    except Exception as e:
+        info["audit_error"] = str(e)
+    _last_db_optimize_at = datetime.now().isoformat(timespec="seconds")
+    info["last_at"] = _last_db_optimize_at
+    return info
+
+
+def _db_maintenance_loop():
+    """背景每 24 小時輕量整理一次（不含重度 VACUUM）。"""
+    import time
+    time.sleep(60)  # 啟動後稍等再跑
+    while True:
+        try:
+            with _db_optimize_lock:
+                run_db_maintenance(full_vacuum=False, audit_keep_days=90)
+        except Exception:
+            pass
+        time.sleep(24 * 3600)
+
+
 @app.on_event("startup")
 def on_startup():
     Base.metadata.create_all(bind=engine)
+    # 啟動時輕量整理索引統計
+    try:
+        run_db_maintenance(full_vacuum=False, audit_keep_days=90)
+    except Exception:
+        pass
+    # 背景定期整理
+    try:
+        if not getattr(on_startup, "_maint_started", False):
+            t = threading.Thread(target=_db_maintenance_loop, name="db-maint", daemon=True)
+            t.start()
+            on_startup._maint_started = True
+    except Exception:
+        pass
     db = next(get_db())
     try:
         # 不再刪除白名單外帳號，避免 Render Free 重啟後手動建立的帳號被清掉
@@ -225,20 +335,26 @@ def on_startup():
                 return default
             return str(val).strip()
 
+        # 移除不再使用的示範帳號
+        for _drop in ("nurse1", "care1"):
+            _u = get_user_by_username(db, _drop)
+            if _u:
+                db.delete(_u)
+        db.commit()
+
         defaults = [
             ("bonnie", _pwd("bonnie", "Aa960723"), "Bonnie (系統管理員)", "superadmin", "Bonnie960723@gmail.com"),
             ("chrisavicii", _pwd("chrisavicii", "Aa0965652118"), "Chris (超級管理員)", "superadmin", "chrisw516jn@gmail.com"),
-            ("littlethanks", _pwd("littlethanks", "Aa0610"), "各館師 littlethanks", "staff", None),
+            ("littlethanks", _pwd("littlethanks", "Aa0610"), "littlethanks", "staff", None),
             ("Netown", _pwd("Netown", "Aa0225991228"), "Netown (管理員)", "admin", None),
-            ("nurse1", _pwd("nurse1", "Nurse1234"), "護理師小美", "nurse", None),
-            ("care1", _pwd("care1", "Care1234"), "照顧服務員小華", "caregiver", None),
             # 個管師（staff）— Render Free 重啟後會自動補回
             ("TF005", _pwd("TF005", "0650810"), "個管師 TF005", "staff", None),
             ("TF022", _pwd("TF022", "0541224"), "個管師 TF022", "staff", None),
             ("TF030", _pwd("TF030", "0730304"), "個管師 TF030", "staff", None),
             ("TF041", _pwd("TF041", "0880217"), "個管師 TF041", "staff", None),
             ("TF045", _pwd("TF045", "0651105"), "個管師 TF045", "staff", None),
-            ("littlesheep", _pwd("littlesheep", "0820404"), "個管師 littlesheep", "staff", None),
+            # 復健師
+            ("littlesheep", _pwd("littlesheep", "0820404"), "復健師 littlesheep", "staff", None),
         ]
         for username, pwd, display, role, email in defaults:
             if not pwd:
@@ -378,6 +494,7 @@ AUDIT_ACTION_ZH = {
     "update_user": "更新帳號",
     "create_measurement": "新增檢測紀錄",
     "delete_measurement": "刪除檢測紀錄",
+    "update_measurement": "編輯檢測紀錄",
     "delete_case": "刪除個案",
     "delete_exercise": "刪除運動紀錄",
     "migrate_exercise": "遷移運動紀錄",
@@ -803,8 +920,12 @@ def _apply_netown_fields(rec: Measurement, fields: dict):
 
 
 def _recalc_measurement(db: Session, rec: Measurement):
-    if (rec.bmi is None or rec.bmi == 0) and rec.height and rec.weight:
-        rec.bmi = calc_bmi(rec.height, rec.weight)
+    # 有身高體重就重算 BMI（編輯身高後務必更新）
+    if rec.height and rec.weight:
+        try:
+            rec.bmi = calc_bmi(rec.height, rec.weight)
+        except Exception:
+            pass
     stage, abn_count, status_text = judge_sarcopenia(
         rec.gender, rec.grip_strength, rec.chair_stand_time,
         rec.walking_time, rec.smi, age=rec.age,
@@ -1176,6 +1297,73 @@ def get_measurement(
     if not rec:
         raise HTTPException(404, "找不到紀錄")
     return rec
+
+
+@app.put("/api/measurements/{record_id}", tags=["Measurements"])
+def update_measurement(
+    record_id: int,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """單筆編輯檢測數值（身高、體重等），並重算 BMI／分期。"""
+    if getattr(current_user, "role", "") == "viewer":
+        raise HTTPException(403, "唯讀帳號無法編輯")
+    rec = db.query(Measurement).get(record_id)
+    if not rec:
+        raise HTTPException(404, "找不到紀錄")
+
+    def _num(v, as_int=False):
+        if v is None or v == "":
+            return None
+        try:
+            f = float(str(v).replace(",", "").strip())
+            return int(round(f)) if as_int else f
+        except Exception:
+            return None
+
+    # 允許修改的欄位
+    if "user_name" in payload and payload.get("user_name") is not None:
+        rec.user_name = str(payload.get("user_name") or "").strip() or rec.user_name
+    if "gender" in payload and payload.get("gender") is not None:
+        g = str(payload.get("gender") or "").strip().upper()
+        rec.gender = "M" if g in ("M", "男", "MALE") else "F"
+    if "age" in payload:
+        rec.age = _num(payload.get("age"), as_int=True)
+    if "height" in payload:
+        rec.height = _num(payload.get("height"))
+    if "weight" in payload:
+        rec.weight = _num(payload.get("weight"))
+    if "body_fat" in payload:
+        rec.body_fat = _num(payload.get("body_fat"))
+    if "smi" in payload:
+        rec.smi = _num(payload.get("smi"))
+    if "grip_strength" in payload:
+        rec.grip_strength = _num(payload.get("grip_strength"))
+    if "chair_stand_time" in payload:
+        rec.chair_stand_time = _num(payload.get("chair_stand_time"))
+    if "walking_time" in payload:
+        rec.walking_time = _num(payload.get("walking_time"))
+    if "systolic" in payload:
+        rec.systolic = _num(payload.get("systolic"), as_int=True)
+    if "diastolic" in payload:
+        rec.diastolic = _num(payload.get("diastolic"), as_int=True)
+    if "pulse" in payload:
+        rec.pulse = _num(payload.get("pulse"), as_int=True)
+
+    _recalc_measurement(db, rec)
+    db.commit()
+    db.refresh(rec)
+    try:
+        add_audit(
+            db,
+            current_user.username,
+            "update_measurement",
+            f"id={record_id} {rec.id_card} height={rec.height} weight={rec.weight}",
+        )
+    except Exception:
+        pass
+    return MeasurementOut.model_validate(rec)
 
 
 @app.delete("/api/measurements/{record_id}", tags=["Measurements"])
@@ -2168,6 +2356,7 @@ def get_case(
             "is_custom": custom_items is not None,
             "items": custom_items if custom_items is not None else intervention.get("equipment") or [],
             "source": "custom" if custom_items is not None else "auto",
+            **get_case_equipment_plan_meta(db, id_card),
         },
         "suggested_retest_date": suggested_retest_date(
             latest.sarcopenia_stage, latest.measure_date
@@ -2595,9 +2784,9 @@ def list_alerts(
     if role not in ("superadmin", "admin", "company_admin"):
         query = query.filter(Alert.target_roles.ilike(f"%{role}%"))
     if only_unread:
-        query = query.filter(Alert.is_read == False)
+        query = query.filter(or_(Alert.is_read == False, Alert.is_read.is_(None)))
     if only_unhandled:
-        query = query.filter(Alert.is_handled == False)
+        query = query.filter(or_(Alert.is_handled == False, Alert.is_handled.is_(None)))
     if q:
         like = f"%{q.strip()}%"
         query = query.filter(or_(Alert.id_card.ilike(like), Alert.user_name.ilike(like)))
@@ -2662,9 +2851,10 @@ def list_alerts(
             "measure_time": rec.measure_time,
         }
 
-    # 計數獨立查詢
-    unread = db.query(Alert).filter(Alert.is_read == False).count()
-    unhandled = db.query(Alert).filter(Alert.is_handled == False).count()
+    # 計數獨立查詢（null 也算未讀／未處理）
+    unread = db.query(Alert).filter(or_(Alert.is_read == False, Alert.is_read.is_(None))).count()
+    unhandled = db.query(Alert).filter(or_(Alert.is_handled == False, Alert.is_handled.is_(None))).count()
+    total_all = db.query(Alert).count()
 
     result_items = []
     for a in items:
@@ -2676,6 +2866,7 @@ def list_alerts(
         "total": total,
         "unread": unread,
         "unhandled": unhandled,
+        "total_all": total_all,
         "page": page,
         "items": result_items,
     }
@@ -2810,6 +3001,50 @@ def send_alert_to_line(
     return result
 
 
+
+
+@app.post("/api/system/optimize-db", tags=["System"])
+def api_optimize_db(
+    full: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "superadmin")),
+):
+    """手動整理資料庫（ANALYZE；full=true 時加 VACUUM）。"""
+    with _db_optimize_lock:
+        info = run_db_maintenance(full_vacuum=bool(full), audit_keep_days=90)
+    try:
+        add_audit(db, current_user.username, "optimize_db", f"full={bool(full)}")
+    except Exception:
+        pass
+    return info
+
+
+@app.get("/api/system/db-status", tags=["System"])
+def api_db_status(current_user: User = Depends(get_current_user)):
+    """資料庫狀態摘要。"""
+    info = {
+        "url_kind": "sqlite" if str(DATABASE_URL).startswith("sqlite") else "other",
+        "last_optimize_at": _last_db_optimize_at,
+    }
+    try:
+        if str(DATABASE_URL).startswith("sqlite"):
+            with engine.connect() as conn:
+                from sqlalchemy import text as _text
+                page_count = conn.execute(_text("PRAGMA page_count")).scalar()
+                page_size = conn.execute(_text("PRAGMA page_size")).scalar()
+                freelist = conn.execute(_text("PRAGMA freelist_count")).scalar()
+                journal = conn.execute(_text("PRAGMA journal_mode")).scalar()
+                info.update({
+                    "page_count": page_count,
+                    "page_size": page_size,
+                    "freelist_count": freelist,
+                    "approx_size_mb": round((page_count or 0) * (page_size or 0) / 1024 / 1024, 2),
+                    "journal_mode": journal,
+                })
+    except Exception as e:
+        info["error"] = str(e)
+    return info
+
 @app.post("/api/alerts/line-test", tags=["Alerts"])
 def send_line_test(current_user: User = Depends(get_current_user)):
     sample = (
@@ -2879,6 +3114,79 @@ def update_threshold_settings(
     return payload
 
 
+DEFAULT_REMINDER_SETTINGS = {"window_days": 14, "lead_days": [7, 1]}
+
+
+def get_reminder_settings(db: Session) -> dict:
+    row = db.query(SystemConfig).filter(SystemConfig.key == "reminder_settings").first()
+    if not row or not row.value:
+        return dict(DEFAULT_REMINDER_SETTINGS)
+    try:
+        data = json.loads(row.value)
+    except Exception:
+        return dict(DEFAULT_REMINDER_SETTINGS)
+    window = int(data.get("window_days") or 14)
+    window = max(1, min(90, window))
+    leads = data.get("lead_days") or [7, 1]
+    if isinstance(leads, str):
+        leads = [x.strip() for x in leads.split(",") if x.strip()]
+    clean_leads = []
+    for x in leads:
+        try:
+            n = int(x)
+            if 0 <= n <= 90:
+                clean_leads.append(n)
+        except Exception:
+            pass
+    if not clean_leads:
+        clean_leads = [7, 1]
+    return {"window_days": window, "lead_days": sorted(set(clean_leads), reverse=True)}
+
+
+@app.get("/api/settings/reminders", tags=["Settings"])
+def get_reminder_settings_api(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return get_reminder_settings(db)
+
+
+@app.put("/api/settings/reminders", tags=["Settings"])
+def update_reminder_settings_api(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "superadmin")),
+):
+    window = int(payload.get("window_days") or 14)
+    window = max(1, min(90, window))
+    leads = payload.get("lead_days") or [7, 1]
+    if isinstance(leads, str):
+        leads = [x.strip() for x in leads.split(",") if x.strip()]
+    clean_leads = []
+    for x in leads:
+        try:
+            n = int(x)
+            if 0 <= n <= 90:
+                clean_leads.append(n)
+        except Exception:
+            pass
+    if not clean_leads:
+        clean_leads = [7, 1]
+    data = {"window_days": window, "lead_days": sorted(set(clean_leads), reverse=True)}
+    row = db.query(SystemConfig).filter(SystemConfig.key == "reminder_settings").first()
+    if row:
+        row.value = json.dumps(data, ensure_ascii=False)
+        row.updated_by = current_user.username
+    else:
+        db.add(SystemConfig(key="reminder_settings", value=json.dumps(data, ensure_ascii=False), updated_by=current_user.username))
+    db.commit()
+    try:
+        add_audit(db, current_user.username, "update_reminder_settings", json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+    return data
+
+
 def _clean_equipment_items(items) -> list:
     cleaned = []
     if not isinstance(items, list):
@@ -2889,7 +3197,7 @@ def _clean_equipment_items(items) -> list:
         name = str(it.get("name") or "").strip()
         if not name:
             continue
-        cleaned.append({
+        row = {
             "id": str(it.get("id") or f"eq_{i+1}"),
             "name": name[:100],
             "why": str(it.get("why") or "")[:500],
@@ -2897,7 +3205,24 @@ def _clean_equipment_items(items) -> list:
             "caution": str(it.get("caution") or "")[:400],
             "triggers": [str(t) for t in (it.get("triggers") or ["always_abnormal"])][:10]
             if isinstance(it.get("triggers"), list) else ["always_abnormal"],
-        })
+        }
+        # 保留編輯者／時間，供畫面顯示「誰改的」
+        for k in ("added_by", "added_at", "updated_by", "updated_at"):
+            v = it.get(k)
+            if v is not None and str(v).strip() != "":
+                row[k] = str(v).strip()[:80]
+        hist = it.get("history")
+        if isinstance(hist, list):
+            row["history"] = [
+                {
+                    "by": str(h.get("by") or "")[:50],
+                    "at": str(h.get("at") or "")[:30],
+                    "action": str(h.get("action") or "edit")[:20],
+                }
+                for h in hist[-20:]
+                if isinstance(h, dict) and (h.get("by") or h.get("at"))
+            ]
+        cleaned.append(row)
     return cleaned
 
 
@@ -2946,14 +3271,96 @@ def put_case_equipment(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "superadmin")),
 ):
-    """為單一個案儲存客製化運動輔具建議（覆蓋系統自動）。"""
+    """為單一個案儲存客製化運動輔具建議（覆蓋系統自動）。保留歷程。"""
     if CaseEquipmentPlan is None:
         raise HTTPException(500, "CaseEquipmentPlan 模型未載入")
     items = _clean_equipment_items(payload.get("items"))
     if not items:
         raise HTTPException(400, "請至少保留一筆輔具建議")
+    try:
+        now_tw = _audit_now_tw().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        now_tw = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    who = current_user.username
+    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    old_items, plan_history, _ua = _parse_case_equipment_blob(row.items_json if row else "")
+    old_by_id = {}
+    if old_items:
+        for oi in old_items:
+            if isinstance(oi, dict) and oi.get("id"):
+                old_by_id[str(oi.get("id"))] = oi
+    def _n(s):
+        return str(s or "").replace("\r\n", "\n").strip()
+
+    for it in items:
+        oid = str(it.get("id") or "")
+        prev = old_by_id.get(oid) or {}
+        # 若 id 對不到，再用名稱對（避免 id 漂移造成全部被當成新項目）
+        if not prev and old_items:
+            for oi in old_items:
+                if isinstance(oi, dict) and _n(oi.get("name")) == _n(it.get("name")):
+                    prev = oi
+                    break
+        hist = list(it.get("history") or [])
+        if not hist and isinstance(prev.get("history"), list):
+            hist = [h for h in prev.get("history") if isinstance(h, dict)]
+        # 只比對內容文字；缺 prev / 首次建立 不算「編輯」
+        content_changed = bool(prev) and (
+            _n(it.get("name")) != _n(prev.get("name"))
+            or _n(it.get("why")) != _n(prev.get("why"))
+            or _n(it.get("how")) != _n(prev.get("how"))
+            or _n(it.get("caution")) != _n(prev.get("caution"))
+        )
+        # 只有內容有改的項目才登記操作者；其餘維持系統建議（無 added_by）
+        if content_changed:
+            first_touch = not (prev.get("added_by") or it.get("added_by"))
+            it["added_by"] = it.get("added_by") or prev.get("added_by") or who
+            it["added_at"] = it.get("added_at") or prev.get("added_at") or now_tw
+            if first_touch:
+                # 第一次從系統建議改成人工：只記建立，不記編輯
+                it["updated_by"] = None
+                it["updated_at"] = None
+            else:
+                it["updated_by"] = who
+                it["updated_at"] = now_tw
+                last = hist[-1] if hist else None
+                if not (last and last.get("by") == who and last.get("action") == "edit" and last.get("at") == now_tw):
+                    hist.append({"by": who, "at": now_tw, "action": "edit"})
+        else:
+            # 沒改內容：完全沿用舊值，絕不改成目前登入者
+            it["added_by"] = prev.get("added_by") or it.get("added_by") or None
+            it["added_at"] = prev.get("added_at") or it.get("added_at") or None
+            it["updated_by"] = prev.get("updated_by") or None
+            it["updated_at"] = prev.get("updated_at") or None
+            if not hist and isinstance(prev.get("history"), list):
+                hist = [h for h in prev.get("history") if isinstance(h, dict)]
+        it["history"] = [h for h in hist if isinstance(h, dict) and h.get("action") == "edit"][-20:]
+    # 清理：未改內容的項目，拿掉「與建立同一秒」的假編輯歷程
+    for it in items:
+        hist = [h for h in (it.get("history") or []) if isinstance(h, dict) and h.get("action") == "edit"]
+        added_at = str(it.get("added_at") or "")
+        cleaned = []
+        seen = set()
+        for h in hist:
+            key = f"{h.get('by')}|{h.get('at')}|{h.get('action')}"
+            if key in seen:
+                continue
+            seen.add(key)
+            # 與建立時間相同的「編輯」視為建立當下誤記，略過
+            if added_at and str(h.get("at") or "")[:16] == added_at[:16] and str(h.get("by") or "") == str(it.get("added_by") or ""):
+                continue
+            cleaned.append(h)
+        it["history"] = cleaned[-20:]
+        if not cleaned:
+            # 沒有真正後續編輯就不要顯示最後修改
+            if str(it.get("updated_at") or "")[:16] == str(it.get("added_at") or "")[:16] and str(it.get("updated_by") or "") == str(it.get("added_by") or ""):
+                it["updated_by"] = None
+                it["updated_at"] = None
+
+    plan_history = list(plan_history or [])
+    plan_history.append({"by": who, "at": now_tw, "action": "save", "note": f"儲存客製 {len(items)} 筆"})
+    blob = {"items": items, "plan_history": plan_history[-30:], "use_auto": False}
     note = (payload.get("note") or "").strip() or None
-    # 取姓名
     latest = (
         db.query(Measurement)
         .filter(Measurement.id_card == id_card)
@@ -2961,8 +3368,7 @@ def put_case_equipment(
         .first()
     )
     user_name = (latest.user_name if latest else None) or payload.get("user_name")
-    row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
-    value = json.dumps(items, ensure_ascii=False)
+    value = json.dumps(blob, ensure_ascii=False)
     if row:
         row.items_json = value
         row.note = note
@@ -2978,7 +3384,14 @@ def put_case_equipment(
         ))
     db.commit()
     add_audit(db, current_user.username, "case_equipment_save", f"{id_card} count={len(items)}")
-    return {"ok": True, "id_card": id_card, "is_custom": True, "source": "custom", "items": items}
+    return {
+        "ok": True,
+        "id_card": id_card,
+        "is_custom": True,
+        "source": "custom",
+        "items": items,
+        "plan_history": plan_history[-30:],
+    }
 
 
 @app.delete("/api/cases/{id_card}/equipment", tags=["Cases"])
@@ -2987,15 +3400,42 @@ def delete_case_equipment(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "superadmin")),
 ):
-    """刪除個案客製建議，恢復系統依數據自動產生。"""
+    """恢復系統自動建議，並留下誰操作過的歷程。"""
     if CaseEquipmentPlan is None:
         raise HTTPException(500, "CaseEquipmentPlan 模型未載入")
+    try:
+        now_tw = _audit_now_tw().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        now_tw = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    who = current_user.username
     row = db.query(CaseEquipmentPlan).filter(CaseEquipmentPlan.id_card == id_card).first()
+    plan_history = []
+    if row and row.items_json:
+        _items, plan_history, _ua = _parse_case_equipment_blob(row.items_json)
+    plan_history = list(plan_history or [])
+    plan_history.append({"by": who, "at": now_tw, "action": "reset", "note": "恢復系統自動建議"})
+    blob = {"items": [], "plan_history": plan_history[-30:], "use_auto": True}
+    value = json.dumps(blob, ensure_ascii=False)
     if row:
-        db.delete(row)
-        db.commit()
-        add_audit(db, current_user.username, "case_equipment_reset", id_card)
-    return {"ok": True, "id_card": id_card, "is_custom": False, "source": "auto"}
+        row.items_json = value
+        row.updated_by = who
+    else:
+        db.add(CaseEquipmentPlan(
+            id_card=id_card,
+            user_name=None,
+            items_json=value,
+            note=None,
+            updated_by=who,
+        ))
+    db.commit()
+    add_audit(db, current_user.username, "case_equipment_reset", f"{id_card} by={who}")
+    return {
+        "ok": True,
+        "id_card": id_card,
+        "is_custom": False,
+        "source": "auto",
+        "plan_history": plan_history[-30:],
+    }
 
 
 @app.get("/api/settings/equipment", tags=["Settings"])

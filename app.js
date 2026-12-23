@@ -176,6 +176,7 @@ function enterApp() {
   setRange(90);
   loadStats();
   loadAlertCount();
+  renderShortcuts();
   if (isAdmin()) {
     loadIssueCount();
   }
@@ -198,7 +199,10 @@ function showView(name) {
   });
   if (name === "dashboard") {
     loadStats();
+    renderShortcuts();
   }
+  // 手機：切換頁面後自動收合側欄
+  if (typeof toggleSidebar === "function") toggleSidebar(false);
   if (name === "records") loadRecords();
   if (name === "alerts") loadAlerts();
   if (name === "cases") loadCases();
@@ -207,6 +211,7 @@ function showView(name) {
   if (name === "settings") {
     loadThresholds();
     loadEquipment();
+    loadReminderSettings();
   }
   if (name === "audit") loadAudit();
   if (name === "issues") loadIssues();
@@ -377,30 +382,114 @@ async function loadStats() {
   loadReminders();
 }
 
+let _reminderSettings = { window_days: 14, lead_days: [7, 1] };
+
+async function loadReminderSettings() {
+  try {
+    const data = await api("/api/settings/reminders");
+    _reminderSettings = {
+      window_days: Number(data.window_days) || 14,
+      lead_days: Array.isArray(data.lead_days) ? data.lead_days.map(Number) : [7, 1],
+    };
+  } catch (e) {
+    _reminderSettings = { window_days: 14, lead_days: [7, 1] };
+  }
+  const w = document.getElementById("remWindowDays");
+  const l = document.getElementById("remLeadDays");
+  if (w) w.value = _reminderSettings.window_days;
+  if (l) l.value = (_reminderSettings.lead_days || []).join(",");
+  const hint = document.getElementById("reminderSettingHint");
+  if (hint) {
+    const leads = (_reminderSettings.lead_days || []).join("、");
+    hint.textContent = `顯示範圍：未來 ${_reminderSettings.window_days} 天內；提前提醒：到期前 ${leads || "—"} 天（可於「門檻設定」由機構調整）。`;
+  }
+  return _reminderSettings;
+}
+
+async function saveReminderSettings() {
+  const msg = document.getElementById("reminderSettingsMsg");
+  const windowDays = parseInt(document.getElementById("remWindowDays")?.value || "14", 10);
+  const leadRaw = (document.getElementById("remLeadDays")?.value || "7,1").split(",");
+  const body = {
+    window_days: windowDays,
+    lead_days: leadRaw.map((x) => parseInt(String(x).trim(), 10)).filter((n) => !isNaN(n)),
+  };
+  try {
+    const data = await api("/api/settings/reminders", { method: "PUT", body: JSON.stringify(body) });
+    _reminderSettings = data;
+    if (msg) {
+      msg.className = "small mt-2 text-success";
+      msg.textContent = "提醒設定已儲存，儀表板將依此顯示。";
+    }
+    await loadReminders();
+  } catch (e) {
+    if (msg) {
+      msg.className = "small mt-2 text-danger";
+      msg.textContent = e.message || "儲存失敗";
+    }
+  }
+}
+
 async function loadReminders() {
   const card = document.getElementById("reminderCard");
   const list = document.getElementById("reminderList");
   if (!card || !list) return;
   try {
-    const data = await api("/api/reminders?days=14");
+    if (!_reminderSettings || !_reminderSettings.window_days) {
+      await loadReminderSettings();
+    } else {
+      // 保持與伺服器同步（首次進儀表板時）
+      try { await loadReminderSettings(); } catch (e) {}
+    }
+    const win = _reminderSettings.window_days || 14;
+    const leadDays = (_reminderSettings.lead_days || [7, 1]).map(Number);
+    const maxLead = leadDays.length ? Math.max(...leadDays) : 7;
+    const data = await api(`/api/reminders?days=${encodeURIComponent(win)}`);
     if (!data.items || !data.items.length) {
       card.style.display = "none";
       return;
     }
     card.style.display = "block";
-    document.getElementById("reminderOverdue").textContent = `${data.overdue_count || 0} 筆逾期`;
-    list.innerHTML = data.items.slice(0, 30).map((r) => `
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    let soonCount = 0;
+    const rows = data.items.slice(0, 40).map((r) => {
+      const due = r.next_follow_date || "";
+      let daysLeft = null;
+      if (due) {
+        const d = new Date(due + "T00:00:00");
+        daysLeft = Math.round((d - today) / 86400000);
+      }
+      const overdue = !!r.overdue || (daysLeft != null && daysLeft < 0);
+      const inLeadWindow = daysLeft != null && daysLeft >= 0 && daysLeft <= maxLead;
+      if (!overdue && inLeadWindow) soonCount += 1;
+      let badgeCls = "bg-info text-dark";
+      let badgeText = due || "-";
+      if (overdue) {
+        badgeCls = "bg-danger";
+        badgeText = `${due} 逾期`;
+      } else if (inLeadWindow) {
+        badgeCls = "bg-warning text-dark";
+        if (daysLeft === 0) badgeText = `${due} 今天到期`;
+        else if (daysLeft === 1) badgeText = `${due} 明天到期`;
+        else badgeText = `${due} ${daysLeft} 天後`;
+      }
+      return `
       <div class="d-flex justify-content-between align-items-center border-bottom py-1 px-1 small">
         <div>
           <a href="#" onclick="goCaseDetail('${r.id_card}'); return false;" class="fw-semibold text-decoration-none">${r.user_name || r.id_card}</a>
-          ${stageBadge(r.stage)}
+          ${typeof stageBadge === "function" ? stageBadge(r.stage) : ""}
           <span class="text-muted ms-1">${r.content ? r.content.slice(0, 40) : ""}</span>
         </div>
         <div class="text-nowrap">
-          <span class="badge ${r.overdue ? "bg-danger" : "bg-info text-dark"}">${r.next_follow_date || "-"}${r.overdue ? " 逾期" : ""}</span>
+          <span class="badge ${badgeCls}">${badgeText}</span>
         </div>
-      </div>
-    `).join("");
+      </div>`;
+    });
+    document.getElementById("reminderOverdue").textContent = `${data.overdue_count || 0} 筆逾期`;
+    const soonEl = document.getElementById("reminderSoon");
+    if (soonEl) soonEl.textContent = soonCount ? `${soonCount} 筆即將到期` : "";
+    list.innerHTML = rows.join("");
   } catch (e) {
     card.style.display = "none";
   }
@@ -662,6 +751,8 @@ async function loadRecords() {
         <td>${careIcon}${r.user_name || ""}</td>
         <td>${r.gender === "M" ? "男" : "女"} / ${r.age || "-"}</td>
         <td>${r.measure_time || r.measure_date || "-"}</td>
+        <td>${r.height != null && r.height !== "" ? r.height : "<span class='text-danger'>空白</span>"}</td>
+        <td>${r.weight != null && r.weight !== "" ? r.weight : "-"}</td>
         <td>${r.grip_strength != null ? r.grip_strength : "-"}</td>
         <td>${r.chair_stand_time != null ? r.chair_stand_time : "-"}</td>
         <td>${r.walking_time != null ? r.walking_time : "-"}</td>
@@ -669,6 +760,9 @@ async function loadRecords() {
         <td>${r.body_fat != null ? r.body_fat + "%" : "-"}</td>
         <td>${stageBadge(r.sarcopenia_stage)}</td>
         <td>${r.abnormal_count || 0}</td>
+        <td>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="event.stopPropagation();openEditMeasurement(${r.id})">編輯</button>
+        </td>
       `;
       tbody.appendChild(tr);
     });
@@ -2231,5 +2325,226 @@ async function submitFeedback() {
     }
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+
+async function optimizeDb(full) {
+  if (!confirm(full ? "執行完整整理（含 VACUUM）？過程可能稍慢。" : "執行資料庫輕量整理？")) return;
+  try {
+    const r = await api("/api/system/optimize-db?full=" + (full ? "true" : "false"), { method: "POST" });
+    alert("整理完成\n" + JSON.stringify(r, null, 2));
+    if (typeof loadIssues === "function") loadIssues();
+  } catch (e) {
+    alert("整理失敗：" + (e.message || e));
+  }
+}
+
+/* ========== 花博回饋：手機選單 / 語音輸入 / 常用功能 ========== */
+
+function toggleSidebar(force) {
+  const side = document.getElementById("appSidebar") || document.querySelector(".sidebar");
+  const back = document.getElementById("sidebarBackdrop");
+  if (!side) return;
+  const open = force === true ? true : force === false ? false : !side.classList.contains("open");
+  side.classList.toggle("open", open);
+  if (back) back.classList.toggle("show", open);
+}
+
+const SHORTCUT_DEFS = [
+  { id: "dashboard", label: "儀表板", icon: "bi-speedometer2" },
+  { id: "cases", label: "個案總覽", icon: "bi-people" },
+  { id: "records", label: "檢測紀錄", icon: "bi-table" },
+  { id: "alerts", label: "異常通報", icon: "bi-bell" },
+  { id: "exercises", label: "運動輔具", icon: "bi-bicycle" },
+  { id: "progress", label: "後測區", icon: "bi-graph-up-arrow" },
+  { id: "import", label: "匯入資料", icon: "bi-cloud-upload" },
+  { id: "settings", label: "門檻設定", icon: "bi-sliders" },
+  { id: "audit", label: "操作日誌", icon: "bi-journal-text" },
+  { id: "issues", label: "系統健檢", icon: "bi-shield-check" },
+];
+
+function shortcutStorageKey() {
+  const u = (currentUser && currentUser.username) || "guest";
+  return "babymomo_shortcuts_" + u;
+}
+
+function getSavedShortcuts() {
+  try {
+    const raw = localStorage.getItem(shortcutStorageKey());
+    if (!raw) return ["records", "alerts", "cases"];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : ["records", "alerts", "cases"];
+  } catch {
+    return ["records", "alerts", "cases"];
+  }
+}
+
+function renderShortcuts() {
+  const box = document.getElementById("myShortcuts");
+  if (!box) return;
+  const ids = getSavedShortcuts();
+  if (!ids.length) {
+    box.innerHTML = '<span class="text-muted small">尚未設定，請按右上角「設定」</span>';
+    return;
+  }
+  box.innerHTML = ids.map((id) => {
+    const d = SHORTCUT_DEFS.find((x) => x.id === id);
+    if (!d) return "";
+    return `<button type="button" class="shortcut-chip" onclick="showView('${d.id}')"><i class="bi ${d.icon} me-1"></i>${d.label}</button>`;
+  }).join("");
+}
+
+function toggleShortcutEditor() {
+  const ed = document.getElementById("shortcutEditor");
+  if (!ed) return;
+  const show = ed.style.display === "none" || !ed.style.display;
+  ed.style.display = show ? "block" : "none";
+  if (show) {
+    const saved = new Set(getSavedShortcuts());
+    const choices = document.getElementById("shortcutChoices");
+    if (choices) {
+      choices.innerHTML = SHORTCUT_DEFS.map((d) => `
+        <label class="form-check form-check-inline small">
+          <input class="form-check-input shortcut-check" type="checkbox" value="${d.id}" ${saved.has(d.id) ? "checked" : ""} />
+          ${d.label}
+        </label>`).join("");
+    }
+  }
+}
+
+function saveShortcuts() {
+  const ids = [...document.querySelectorAll(".shortcut-check:checked")].map((el) => el.value);
+  localStorage.setItem(shortcutStorageKey(), JSON.stringify(ids));
+  renderShortcuts();
+  const ed = document.getElementById("shortcutEditor");
+  if (ed) ed.style.display = "none";
+  alert("常用功能已儲存");
+}
+
+let _voiceRec = null;
+function startVoiceInput(inputId) {
+  const input = document.getElementById(inputId);
+  if (!input) {
+    alert("找不到輸入欄位");
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    alert("此瀏覽器不支援語音輸入。請用 Chrome / Edge，並允許麥克風權限。");
+    return;
+  }
+  // 再次點擊可停止
+  if (_voiceRec) {
+    try { _voiceRec.stop(); } catch (e) {}
+    _voiceRec = null;
+    document.querySelectorAll(".voice-btn").forEach((b) => b.classList.remove("recording"));
+    return;
+  }
+  const rec = new SR();
+  _voiceRec = rec;
+  rec.lang = "zh-TW";
+  rec.continuous = false;
+  rec.interimResults = true;
+  document.querySelectorAll(".voice-btn").forEach((b) => b.classList.add("recording"));
+  let finalText = input.value || "";
+  rec.onresult = (ev) => {
+    let interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const t = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finalText = (finalText ? finalText + " " : "") + t;
+      else interim += t;
+    }
+    input.value = (finalText + (interim ? " " + interim : "")).trim();
+  };
+  rec.onerror = (ev) => {
+    document.querySelectorAll(".voice-btn").forEach((b) => b.classList.remove("recording"));
+    _voiceRec = null;
+    if (ev.error !== "aborted") alert("語音辨識失敗：" + (ev.error || "未知"));
+  };
+  rec.onend = () => {
+    document.querySelectorAll(".voice-btn").forEach((b) => b.classList.remove("recording"));
+    _voiceRec = null;
+  };
+  try {
+    rec.start();
+  } catch (e) {
+    alert("無法啟動麥克風：" + (e.message || e));
+    document.querySelectorAll(".voice-btn").forEach((b) => b.classList.remove("recording"));
+    _voiceRec = null;
+  }
+}
+
+/* ========== 單筆編輯檢測紀錄 ========== */
+async function openEditMeasurement(id) {
+  try {
+    const r = await api(`/api/measurements/${id}`);
+    document.getElementById("emId").value = r.id;
+    document.getElementById("emIdCard").value = r.id_card || "";
+    document.getElementById("emName").value = r.user_name || "";
+    document.getElementById("emGender").value = r.gender === "M" ? "M" : "F";
+    document.getElementById("emAge").value = r.age != null ? r.age : "";
+    document.getElementById("emHeight").value = r.height != null ? r.height : "";
+    document.getElementById("emWeight").value = r.weight != null ? r.weight : "";
+    document.getElementById("emBodyFat").value = r.body_fat != null ? r.body_fat : "";
+    document.getElementById("emSmi").value = r.smi != null ? r.smi : "";
+    document.getElementById("emGrip").value = r.grip_strength != null ? r.grip_strength : "";
+    document.getElementById("emChair").value = r.chair_stand_time != null ? r.chair_stand_time : "";
+    document.getElementById("emWalk").value = r.walking_time != null ? r.walking_time : "";
+    document.getElementById("emSys").value = r.systolic != null ? r.systolic : "";
+    document.getElementById("emDia").value = r.diastolic != null ? r.diastolic : "";
+    document.getElementById("emPulse").value = r.pulse != null ? r.pulse : "";
+    const msg = document.getElementById("emMsg");
+    if (msg) { msg.textContent = ""; msg.className = "small mt-1"; }
+    const el = document.getElementById("editMeasModal");
+    if (window.bootstrap && el) {
+      bootstrap.Modal.getOrCreateInstance(el).show();
+    } else if (el) {
+      el.style.display = "block";
+      el.classList.add("show");
+    }
+  } catch (e) {
+    alert("無法載入紀錄：" + (e.message || e));
+  }
+}
+
+async function saveMeasurementEdit() {
+  const id = document.getElementById("emId").value;
+  const msg = document.getElementById("emMsg");
+  const body = {
+    user_name: document.getElementById("emName").value,
+    gender: document.getElementById("emGender").value,
+    age: document.getElementById("emAge").value,
+    height: document.getElementById("emHeight").value,
+    weight: document.getElementById("emWeight").value,
+    body_fat: document.getElementById("emBodyFat").value,
+    smi: document.getElementById("emSmi").value,
+    grip_strength: document.getElementById("emGrip").value,
+    chair_stand_time: document.getElementById("emChair").value,
+    walking_time: document.getElementById("emWalk").value,
+    systolic: document.getElementById("emSys").value,
+    diastolic: document.getElementById("emDia").value,
+    pulse: document.getElementById("emPulse").value,
+  };
+  try {
+    await api(`/api/measurements/${id}`, { method: "PUT", body: JSON.stringify(body) });
+    if (msg) {
+      msg.className = "small mt-1 text-success";
+      msg.textContent = "已儲存，BMI 與分期已重算。";
+    }
+    const el = document.getElementById("editMeasModal");
+    if (window.bootstrap && el) bootstrap.Modal.getOrCreateInstance(el).hide();
+    loadRecords();
+    // 若正在看該個案，重新整理個案面板
+    if (typeof currentCaseId !== "undefined" && currentCaseId && typeof openCase === "function") {
+      try { openCase(currentCaseId); } catch (e) {}
+    }
+  } catch (e) {
+    if (msg) {
+      msg.className = "small mt-1 text-danger";
+      msg.textContent = e.message || "儲存失敗";
+    } else {
+      alert(e.message || "儲存失敗");
+    }
   }
 }
