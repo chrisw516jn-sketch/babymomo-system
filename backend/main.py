@@ -10,6 +10,7 @@ from datetime import timedelta, datetime, timezone
 import io
 import csv
 import os
+import threading
 import json
 from openpyxl import load_workbook
 
@@ -20,7 +21,7 @@ try:
 except Exception:
     pass
 
-from database import engine, get_db, Base
+from database import engine, get_db, Base, optimize_sqlite, DATABASE_URL
 from models import User, Measurement, AuditLog, Alert, CareNote, SystemConfig
 try:
     from models import Feedback
@@ -253,9 +254,76 @@ def _alert_item_dict(db: Session, a: Alert, include_plan: bool = False) -> dict:
     }
 
 
+
+# ---------- 資料庫定期整理（避免越用越卡） ----------
+_last_db_optimize_at = None
+_db_optimize_lock = threading.Lock()
+
+def run_db_maintenance(full_vacuum: bool = False, audit_keep_days: int = 90) -> dict:
+    """ANALYZE / optimize；可選 VACUUM；清理過舊操作日誌。"""
+    global _last_db_optimize_at
+    info = {"ok": True, "vacuum": full_vacuum, "audit_deleted": 0}
+    try:
+        from datetime import timedelta
+        opt = optimize_sqlite(full_vacuum=full_vacuum)
+        info["sqlite"] = opt
+    except Exception as e:
+        info["sqlite_error"] = str(e)
+    # 清理過舊 audit log，避免日誌表無限長大
+    try:
+        db = next(get_db())
+        try:
+            if AuditLog is not None and audit_keep_days and audit_keep_days > 0:
+                # created_at 可能是字串或 datetime
+                cutoff = (datetime.now() - timedelta(days=audit_keep_days)).strftime("%Y-%m-%d")
+                q = db.query(AuditLog)
+                # 盡量用字串比較兼容 SQLite 字串時間
+                deleted = 0
+                try:
+                    deleted = q.filter(AuditLog.created_at < cutoff).delete(synchronize_session=False)
+                except Exception:
+                    # 若欄位型別不同，逐筆略過
+                    deleted = 0
+                db.commit()
+                info["audit_deleted"] = int(deleted or 0)
+        finally:
+            db.close()
+    except Exception as e:
+        info["audit_error"] = str(e)
+    _last_db_optimize_at = datetime.now().isoformat(timespec="seconds")
+    info["last_at"] = _last_db_optimize_at
+    return info
+
+
+def _db_maintenance_loop():
+    """背景每 24 小時輕量整理一次（不含重度 VACUUM）。"""
+    import time
+    time.sleep(60)  # 啟動後稍等再跑
+    while True:
+        try:
+            with _db_optimize_lock:
+                run_db_maintenance(full_vacuum=False, audit_keep_days=90)
+        except Exception:
+            pass
+        time.sleep(24 * 3600)
+
+
 @app.on_event("startup")
 def on_startup():
     Base.metadata.create_all(bind=engine)
+    # 啟動時輕量整理索引統計
+    try:
+        run_db_maintenance(full_vacuum=False, audit_keep_days=90)
+    except Exception:
+        pass
+    # 背景定期整理
+    try:
+        if not getattr(on_startup, "_maint_started", False):
+            t = threading.Thread(target=_db_maintenance_loop, name="db-maint", daemon=True)
+            t.start()
+            on_startup._maint_started = True
+    except Exception:
+        pass
     db = next(get_db())
     try:
         # 不再刪除白名單外帳號，避免 Render Free 重啟後手動建立的帳號被清掉
@@ -1224,34 +1292,6 @@ def get_measurement(
     if not rec:
         raise HTTPException(404, "找不到紀錄")
     return rec
-
-
-
-@app.put("/api/measurements/{record_id}", tags=["Measurements"])
-def update_measurement(
-    record_id: int,
-    payload: dict,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    rec = db.query(Measurement).filter(Measurement.id == record_id).first()
-    if not rec:
-        raise HTTPException(404, "找不到紀錄")
-    allowed = ["grip_strength", "chair_stand_time", "walking_time", "smi", "body_fat",
-               "systolic", "diastolic", "pulse", "height", "weight", "bmi"]
-    for k in allowed:
-        if k in payload and payload[k] is not None:
-            try:
-                setattr(rec, k, float(payload[k]) if payload[k] != "" else None)
-            except (ValueError, TypeError):
-                setattr(rec, k, payload[k])
-    try:
-        _recalc_measurement(db, rec)
-    except Exception:
-        pass
-    db.commit()
-    add_audit(db, current_user.username, "update_measurement", f"id={record_id}")
-    return {"ok": True}
 
 
 @app.delete("/api/measurements/{record_id}", tags=["Measurements"])
@@ -2889,6 +2929,50 @@ def send_alert_to_line(
     return result
 
 
+
+
+@app.post("/api/system/optimize-db", tags=["System"])
+def api_optimize_db(
+    full: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "superadmin")),
+):
+    """手動整理資料庫（ANALYZE；full=true 時加 VACUUM）。"""
+    with _db_optimize_lock:
+        info = run_db_maintenance(full_vacuum=bool(full), audit_keep_days=90)
+    try:
+        add_audit(db, current_user.username, "optimize_db", f"full={bool(full)}")
+    except Exception:
+        pass
+    return info
+
+
+@app.get("/api/system/db-status", tags=["System"])
+def api_db_status(current_user: User = Depends(get_current_user)):
+    """資料庫狀態摘要。"""
+    info = {
+        "url_kind": "sqlite" if str(DATABASE_URL).startswith("sqlite") else "other",
+        "last_optimize_at": _last_db_optimize_at,
+    }
+    try:
+        if str(DATABASE_URL).startswith("sqlite"):
+            with engine.connect() as conn:
+                from sqlalchemy import text as _text
+                page_count = conn.execute(_text("PRAGMA page_count")).scalar()
+                page_size = conn.execute(_text("PRAGMA page_size")).scalar()
+                freelist = conn.execute(_text("PRAGMA freelist_count")).scalar()
+                journal = conn.execute(_text("PRAGMA journal_mode")).scalar()
+                info.update({
+                    "page_count": page_count,
+                    "page_size": page_size,
+                    "freelist_count": freelist,
+                    "approx_size_mb": round((page_count or 0) * (page_size or 0) / 1024 / 1024, 2),
+                    "journal_mode": journal,
+                })
+    except Exception as e:
+        info["error"] = str(e)
+    return info
+
 @app.post("/api/alerts/line-test", tags=["Alerts"])
 def send_line_test(current_user: User = Depends(get_current_user)):
     sample = (
@@ -2956,6 +3040,79 @@ def update_threshold_settings(
     db.commit()
     add_audit(db, current_user.username, "update_thresholds", json.dumps(data))
     return payload
+
+
+DEFAULT_REMINDER_SETTINGS = {"window_days": 14, "lead_days": [7, 1]}
+
+
+def get_reminder_settings(db: Session) -> dict:
+    row = db.query(SystemConfig).filter(SystemConfig.key == "reminder_settings").first()
+    if not row or not row.value:
+        return dict(DEFAULT_REMINDER_SETTINGS)
+    try:
+        data = json.loads(row.value)
+    except Exception:
+        return dict(DEFAULT_REMINDER_SETTINGS)
+    window = int(data.get("window_days") or 14)
+    window = max(1, min(90, window))
+    leads = data.get("lead_days") or [7, 1]
+    if isinstance(leads, str):
+        leads = [x.strip() for x in leads.split(",") if x.strip()]
+    clean_leads = []
+    for x in leads:
+        try:
+            n = int(x)
+            if 0 <= n <= 90:
+                clean_leads.append(n)
+        except Exception:
+            pass
+    if not clean_leads:
+        clean_leads = [7, 1]
+    return {"window_days": window, "lead_days": sorted(set(clean_leads), reverse=True)}
+
+
+@app.get("/api/settings/reminders", tags=["Settings"])
+def get_reminder_settings_api(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return get_reminder_settings(db)
+
+
+@app.put("/api/settings/reminders", tags=["Settings"])
+def update_reminder_settings_api(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "superadmin")),
+):
+    window = int(payload.get("window_days") or 14)
+    window = max(1, min(90, window))
+    leads = payload.get("lead_days") or [7, 1]
+    if isinstance(leads, str):
+        leads = [x.strip() for x in leads.split(",") if x.strip()]
+    clean_leads = []
+    for x in leads:
+        try:
+            n = int(x)
+            if 0 <= n <= 90:
+                clean_leads.append(n)
+        except Exception:
+            pass
+    if not clean_leads:
+        clean_leads = [7, 1]
+    data = {"window_days": window, "lead_days": sorted(set(clean_leads), reverse=True)}
+    row = db.query(SystemConfig).filter(SystemConfig.key == "reminder_settings").first()
+    if row:
+        row.value = json.dumps(data, ensure_ascii=False)
+        row.updated_by = current_user.username
+    else:
+        db.add(SystemConfig(key="reminder_settings", value=json.dumps(data, ensure_ascii=False), updated_by=current_user.username))
+    db.commit()
+    try:
+        add_audit(db, current_user.username, "update_reminder_settings", json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+    return data
 
 
 def _clean_equipment_items(items) -> list:

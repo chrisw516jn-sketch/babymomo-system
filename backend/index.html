@@ -31,6 +31,26 @@
     .chip-btn { border: 1px solid #99f6e4; background: #f0fdfa; color: #0f766e; border-radius: 999px; padding: .25rem .75rem; font-size: .8rem; margin: 2px; }
     .photo-metric { background: #f8fafc; border-radius: 8px; padding: .75rem; }
     .photo-metric .val { font-size: 1.25rem; font-weight: 600; }
+    /* ===== 手機版優化 ===== */
+    .sidebar-backdrop { display:none; position:fixed; inset:0; background:rgba(15,23,42,.35); z-index:1035; }
+    .sidebar-backdrop.show { display:block; }
+    #btnSidebarToggle { display:none; }
+    .shortcut-chip { border:1px solid #99f6e4; background:#f0fdfa; color:#0f766e; border-radius:999px; padding:.35rem .85rem; font-size:.85rem; margin:3px; cursor:pointer; }
+    .shortcut-chip:hover { background:#ccfbf1; }
+    .voice-btn.recording { background:#dc2626 !important; color:#fff !important; border-color:#dc2626 !important; animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity:.7; } }
+    @media (max-width: 768px) {
+      #btnSidebarToggle { display:inline-flex; }
+      .sidebar {
+        position: fixed; left: 0; top: 56px; bottom: 0; z-index: 1040;
+        transform: translateX(-105%); transition: transform .25s ease;
+        box-shadow: 4px 0 24px rgba(0,0,0,.12); width: 260px;
+      }
+      .sidebar.open { transform: translateX(0); }
+      .main-content { padding: 1rem .75rem; width: 100%; }
+      .table-responsive { font-size: .85rem; }
+      .navbar-brand { font-size: 0.95rem !important; }
+    }
   </style>
 </head>
 <body>
@@ -53,6 +73,9 @@
 
 <div id="app" style="display:none">
 <nav class="navbar navbar-dark navbar-custom px-3">
+  <button id="btnSidebarToggle" class="btn btn-sm btn-outline-light me-2" type="button" onclick="toggleSidebar()" title="選單">
+    <i class="bi bi-list"></i>
+  </button>
   <span class="navbar-brand mb-0 h1 fs-5"><i class="bi bi-heart-pulse me-2"></i>寶貝機 體適能檢測系統</span>
   <div class="d-flex align-items-center gap-3 text-white">
     <span id="alertBadge" class="badge bg-danger" style="display:none;cursor:pointer" title="未處理異常通報" onclick="showView('alerts')">0</span>
@@ -61,8 +84,9 @@
   </div>
 </nav>
 
+<div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
 <div class="d-flex">
-  <aside class="sidebar d-none d-md-block py-3">
+  <aside id="appSidebar" class="sidebar py-3">
     <nav class="nav flex-column">
       <a class="nav-link active" href="#" data-view="dashboard" onclick="showView('dashboard'); return false;"><i class="bi bi-speedometer2 me-2"></i>儀表板</a>
       <a class="nav-link" href="#" data-view="cases" onclick="showView('cases'); return false;"><i class="bi bi-people me-2"></i>個案總覽</a>
@@ -83,6 +107,19 @@
   <main class="main-content">
     <!-- Dashboard -->
     <div id="view-dashboard">
+      <!-- 個人常用功能 -->
+      <div class="card p-3 mb-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h6 class="fw-bold mb-0"><i class="bi bi-star me-1 text-warning"></i>我的常用功能</h6>
+          <button class="btn btn-sm btn-outline-secondary" type="button" onclick="toggleShortcutEditor()">設定</button>
+        </div>
+        <div id="myShortcuts" class="d-flex flex-wrap align-items-center"></div>
+        <div id="shortcutEditor" class="mt-2 border-top pt-2" style="display:none">
+          <div class="small text-muted mb-1">勾選要顯示的功能（依帳號儲存在本機瀏覽器）：</div>
+          <div id="shortcutChoices" class="d-flex flex-wrap gap-2"></div>
+          <button class="btn btn-sm btn-primary mt-2" type="button" onclick="saveShortcuts()">儲存常用功能</button>
+        </div>
+      </div>
       <div class="card p-3 mb-3">
         <div class="small text-muted mb-2">點擊快速調閱個案趨勢：</div>
         <div id="quickCaseChips" class="d-flex flex-wrap"></div>
@@ -110,7 +147,14 @@
         <div class="col-md-7"><div class="card p-3"><h6 class="fw-bold mb-3">月度趨勢</h6><div id="trendChart" style="height:280px"></div></div></div>
       </div>
       <div id="reminderCard" class="card p-3" style="display:none">
-        <div class="d-flex justify-content-between"><h6 class="fw-bold">追蹤提醒</h6><span id="reminderOverdue" class="badge bg-danger"></span></div>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="fw-bold mb-0"><i class="bi bi-calendar-check me-1"></i>待辦追蹤與到期提醒</h6>
+          <div class="d-flex align-items-center gap-2">
+            <span id="reminderOverdue" class="badge bg-danger"></span>
+            <span id="reminderSoon" class="badge bg-warning text-dark"></span>
+          </div>
+        </div>
+        <div class="small text-muted mt-1 mb-1" id="reminderSettingHint">提醒範圍由機構於「門檻設定」中調整。</div>
         <div id="reminderList"></div>
       </div>
     </div>
@@ -174,11 +218,15 @@
           </div>
           <div class="mt-3">
             <div class="fw-semibold small mb-1">關懷追蹤紀錄</div>
-            <div class="d-flex flex-wrap gap-2 mb-2">
-              <input type="date" id="careNextDate" class="form-control form-control-sm" style="max-width:160px" />
-              <input id="careContent" class="form-control form-control-sm" style="max-width:280px" placeholder="關懷內容" />
+            <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
+              <input type="date" id="careNextDate" class="form-control form-control-sm" style="max-width:160px" title="下次追蹤日" />
+              <input id="careNoteInput" class="form-control form-control-sm" style="max-width:280px" placeholder="關懷內容（可語音輸入）" />
+              <button class="btn btn-sm btn-outline-secondary voice-btn" type="button" onclick="startVoiceInput('careNoteInput')" title="語音輸入">
+                <i class="bi bi-mic"></i> 語音
+              </button>
               <button class="btn btn-sm btn-primary" type="button" onclick="addCareNote()">新增</button>
             </div>
+            <div class="small text-muted mb-1">手機可點「語音」口述，系統轉成文字後再核對儲存。</div>
             <div id="careNotesList" class="small"></div>
           </div>
           <div class="mt-3 p-3 border rounded" style="background:#f8fafc">
@@ -295,6 +343,24 @@
     <!-- Settings -->
     <div id="view-settings" style="display:none">
       <div class="card p-3 mb-3">
+        <h6 class="fw-bold">追蹤提醒設定（機構自訂）</h6>
+        <div class="small text-muted mb-2">由中心管理員設定後，全機構儀表板待辦提醒會套用此規則。</div>
+        <div class="row g-2 align-items-end">
+          <div class="col-md-4">
+            <label class="form-label small mb-0">顯示範圍（未來幾天內）</label>
+            <input type="number" id="remWindowDays" class="form-control form-control-sm" min="1" max="90" value="14" />
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small mb-0">提前提醒天數（可多個，用逗號分隔）</label>
+            <input type="text" id="remLeadDays" class="form-control form-control-sm" value="7,1" placeholder="例如 7,1" />
+          </div>
+          <div class="col-md-3">
+            <button class="btn btn-sm btn-primary" type="button" onclick="saveReminderSettings()">儲存提醒設定</button>
+          </div>
+        </div>
+        <div id="reminderSettingsMsg" class="small mt-2 text-muted"></div>
+      </div>
+      <div class="card p-3 mb-3">
         <h6 class="fw-bold">門檻設定</h6>
         <div id="thresholdForm" class="row g-2"></div>
         <button class="btn btn-sm btn-primary mt-2" onclick="saveThresholds()">儲存</button>
@@ -327,8 +393,11 @@
         <select id="issueStatus" class="form-select form-select-sm" style="max-width:120px"><option value="open">待處理</option><option value="fixed">已排除</option><option value="ignored">已忽略</option></select>
         <button class="btn btn-sm btn-primary" onclick="loadIssues()">重新載入</button>
         <button class="btn btn-sm btn-outline-success" onclick="runSelfHealNow()">立即健檢</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="optimizeDb(false)" title="ANALYZE 索引統計">整理資料庫</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="optimizeDb(true)" title="含 VACUUM 回收空間">完整整理</button>
       </div>
       <div id="selfHealSummary" class="alert alert-light small"></div>
+      <div class="small text-muted mb-2">系統會在啟動時與每 24 小時自動輕量整理資料庫；也可在此手動執行。</div>
       <div id="issuesList"></div>
     </div>
 
@@ -343,7 +412,7 @@
 </div>
 </div>
 
-<script src="app.js?v=20261215importtip"></script>
+<script src="app.js?v=20261215dbopt"></script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
