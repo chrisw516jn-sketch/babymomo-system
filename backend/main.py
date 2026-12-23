@@ -494,6 +494,7 @@ AUDIT_ACTION_ZH = {
     "update_user": "更新帳號",
     "create_measurement": "新增檢測紀錄",
     "delete_measurement": "刪除檢測紀錄",
+    "update_measurement": "編輯檢測紀錄",
     "delete_case": "刪除個案",
     "delete_exercise": "刪除運動紀錄",
     "migrate_exercise": "遷移運動紀錄",
@@ -919,8 +920,12 @@ def _apply_netown_fields(rec: Measurement, fields: dict):
 
 
 def _recalc_measurement(db: Session, rec: Measurement):
-    if (rec.bmi is None or rec.bmi == 0) and rec.height and rec.weight:
-        rec.bmi = calc_bmi(rec.height, rec.weight)
+    # 有身高體重就重算 BMI（編輯身高後務必更新）
+    if rec.height and rec.weight:
+        try:
+            rec.bmi = calc_bmi(rec.height, rec.weight)
+        except Exception:
+            pass
     stage, abn_count, status_text = judge_sarcopenia(
         rec.gender, rec.grip_strength, rec.chair_stand_time,
         rec.walking_time, rec.smi, age=rec.age,
@@ -1292,6 +1297,73 @@ def get_measurement(
     if not rec:
         raise HTTPException(404, "找不到紀錄")
     return rec
+
+
+@app.put("/api/measurements/{record_id}", tags=["Measurements"])
+def update_measurement(
+    record_id: int,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """單筆編輯檢測數值（身高、體重等），並重算 BMI／分期。"""
+    if getattr(current_user, "role", "") == "viewer":
+        raise HTTPException(403, "唯讀帳號無法編輯")
+    rec = db.query(Measurement).get(record_id)
+    if not rec:
+        raise HTTPException(404, "找不到紀錄")
+
+    def _num(v, as_int=False):
+        if v is None or v == "":
+            return None
+        try:
+            f = float(str(v).replace(",", "").strip())
+            return int(round(f)) if as_int else f
+        except Exception:
+            return None
+
+    # 允許修改的欄位
+    if "user_name" in payload and payload.get("user_name") is not None:
+        rec.user_name = str(payload.get("user_name") or "").strip() or rec.user_name
+    if "gender" in payload and payload.get("gender") is not None:
+        g = str(payload.get("gender") or "").strip().upper()
+        rec.gender = "M" if g in ("M", "男", "MALE") else "F"
+    if "age" in payload:
+        rec.age = _num(payload.get("age"), as_int=True)
+    if "height" in payload:
+        rec.height = _num(payload.get("height"))
+    if "weight" in payload:
+        rec.weight = _num(payload.get("weight"))
+    if "body_fat" in payload:
+        rec.body_fat = _num(payload.get("body_fat"))
+    if "smi" in payload:
+        rec.smi = _num(payload.get("smi"))
+    if "grip_strength" in payload:
+        rec.grip_strength = _num(payload.get("grip_strength"))
+    if "chair_stand_time" in payload:
+        rec.chair_stand_time = _num(payload.get("chair_stand_time"))
+    if "walking_time" in payload:
+        rec.walking_time = _num(payload.get("walking_time"))
+    if "systolic" in payload:
+        rec.systolic = _num(payload.get("systolic"), as_int=True)
+    if "diastolic" in payload:
+        rec.diastolic = _num(payload.get("diastolic"), as_int=True)
+    if "pulse" in payload:
+        rec.pulse = _num(payload.get("pulse"), as_int=True)
+
+    _recalc_measurement(db, rec)
+    db.commit()
+    db.refresh(rec)
+    try:
+        add_audit(
+            db,
+            current_user.username,
+            "update_measurement",
+            f"id={record_id} {rec.id_card} height={rec.height} weight={rec.weight}",
+        )
+    except Exception:
+        pass
+    return MeasurementOut.model_validate(rec)
 
 
 @app.delete("/api/measurements/{record_id}", tags=["Measurements"])

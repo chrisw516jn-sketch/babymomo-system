@@ -751,6 +751,8 @@ async function loadRecords() {
         <td>${careIcon}${r.user_name || ""}</td>
         <td>${r.gender === "M" ? "男" : "女"} / ${r.age || "-"}</td>
         <td>${r.measure_time || r.measure_date || "-"}</td>
+        <td>${r.height != null && r.height !== "" ? r.height : "<span class='text-danger'>空白</span>"}</td>
+        <td>${r.weight != null && r.weight !== "" ? r.weight : "-"}</td>
         <td>${r.grip_strength != null ? r.grip_strength : "-"}</td>
         <td>${r.chair_stand_time != null ? r.chair_stand_time : "-"}</td>
         <td>${r.walking_time != null ? r.walking_time : "-"}</td>
@@ -758,6 +760,9 @@ async function loadRecords() {
         <td>${r.body_fat != null ? r.body_fat + "%" : "-"}</td>
         <td>${stageBadge(r.sarcopenia_stage)}</td>
         <td>${r.abnormal_count || 0}</td>
+        <td>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="event.stopPropagation();openEditMeasurement(${r.id})">編輯</button>
+        </td>
       `;
       tbody.appendChild(tr);
     });
@@ -2467,5 +2472,79 @@ function startVoiceInput(inputId) {
     alert("無法啟動麥克風：" + (e.message || e));
     document.querySelectorAll(".voice-btn").forEach((b) => b.classList.remove("recording"));
     _voiceRec = null;
+  }
+}
+
+/* ========== 單筆編輯檢測紀錄 ========== */
+async function openEditMeasurement(id) {
+  try {
+    const r = await api(`/api/measurements/${id}`);
+    document.getElementById("emId").value = r.id;
+    document.getElementById("emIdCard").value = r.id_card || "";
+    document.getElementById("emName").value = r.user_name || "";
+    document.getElementById("emGender").value = r.gender === "M" ? "M" : "F";
+    document.getElementById("emAge").value = r.age != null ? r.age : "";
+    document.getElementById("emHeight").value = r.height != null ? r.height : "";
+    document.getElementById("emWeight").value = r.weight != null ? r.weight : "";
+    document.getElementById("emBodyFat").value = r.body_fat != null ? r.body_fat : "";
+    document.getElementById("emSmi").value = r.smi != null ? r.smi : "";
+    document.getElementById("emGrip").value = r.grip_strength != null ? r.grip_strength : "";
+    document.getElementById("emChair").value = r.chair_stand_time != null ? r.chair_stand_time : "";
+    document.getElementById("emWalk").value = r.walking_time != null ? r.walking_time : "";
+    document.getElementById("emSys").value = r.systolic != null ? r.systolic : "";
+    document.getElementById("emDia").value = r.diastolic != null ? r.diastolic : "";
+    document.getElementById("emPulse").value = r.pulse != null ? r.pulse : "";
+    const msg = document.getElementById("emMsg");
+    if (msg) { msg.textContent = ""; msg.className = "small mt-1"; }
+    const el = document.getElementById("editMeasModal");
+    if (window.bootstrap && el) {
+      bootstrap.Modal.getOrCreateInstance(el).show();
+    } else if (el) {
+      el.style.display = "block";
+      el.classList.add("show");
+    }
+  } catch (e) {
+    alert("無法載入紀錄：" + (e.message || e));
+  }
+}
+
+async function saveMeasurementEdit() {
+  const id = document.getElementById("emId").value;
+  const msg = document.getElementById("emMsg");
+  const body = {
+    user_name: document.getElementById("emName").value,
+    gender: document.getElementById("emGender").value,
+    age: document.getElementById("emAge").value,
+    height: document.getElementById("emHeight").value,
+    weight: document.getElementById("emWeight").value,
+    body_fat: document.getElementById("emBodyFat").value,
+    smi: document.getElementById("emSmi").value,
+    grip_strength: document.getElementById("emGrip").value,
+    chair_stand_time: document.getElementById("emChair").value,
+    walking_time: document.getElementById("emWalk").value,
+    systolic: document.getElementById("emSys").value,
+    diastolic: document.getElementById("emDia").value,
+    pulse: document.getElementById("emPulse").value,
+  };
+  try {
+    await api(`/api/measurements/${id}`, { method: "PUT", body: JSON.stringify(body) });
+    if (msg) {
+      msg.className = "small mt-1 text-success";
+      msg.textContent = "已儲存，BMI 與分期已重算。";
+    }
+    const el = document.getElementById("editMeasModal");
+    if (window.bootstrap && el) bootstrap.Modal.getOrCreateInstance(el).hide();
+    loadRecords();
+    // 若正在看該個案，重新整理個案面板
+    if (typeof currentCaseId !== "undefined" && currentCaseId && typeof openCase === "function") {
+      try { openCase(currentCaseId); } catch (e) {}
+    }
+  } catch (e) {
+    if (msg) {
+      msg.className = "small mt-1 text-danger";
+      msg.textContent = e.message || "儲存失敗";
+    } else {
+      alert(e.message || "儲存失敗");
+    }
   }
 }
