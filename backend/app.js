@@ -751,7 +751,7 @@ async function loadRecords() {
         <td>${careIcon}${r.user_name || ""}</td>
         <td>${r.gender === "M" ? "男" : "女"} / ${r.age || "-"}</td>
         <td>${r.measure_time || r.measure_date || "-"}</td>
-        <td>${r.height != null && r.height !== "" ? r.height : "<span class='text-danger'>空白</span>"}</td>
+        <td>${r.height != null && r.height !== "" ? r.height : "-"}</td>
         <td>${r.weight != null && r.weight !== "" ? r.weight : "-"}</td>
         <td>${r.grip_strength != null ? r.grip_strength : "-"}</td>
         <td>${r.chair_stand_time != null ? r.chair_stand_time : "-"}</td>
