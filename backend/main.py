@@ -21,7 +21,7 @@ try:
 except Exception:
     pass
 
-from database import engine, get_db, Base, optimize_sqlite, DATABASE_URL
+from database import engine, get_db, Base, DATABASE_URL
 from models import User, Measurement, AuditLog, Alert, CareNote, SystemConfig
 try:
     from models import Feedback
